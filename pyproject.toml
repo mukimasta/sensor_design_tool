@@ -1,0 +1,9 @@
+[project]
+name = "sensor-design"
+version = "0.1.0"
+description = "Multi-layer pattern generator (Tkinter GUI)"
+requires-python = ">=3.12"
+dependencies = [
+    "reportlab>=4.4.10",
+    "svglib>=1.6.0",
+]

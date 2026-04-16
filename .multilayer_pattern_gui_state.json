@@ -1,0 +1,9 @@
+{
+  "ring_count": 2,
+  "ring_center_diameter_min": 3.0,
+  "ring_center_diameter_max": 8.0,
+  "ring_width": 1.5,
+  "sector_count": 8,
+  "electrode_outer_diameter": 10.0,
+  "strip_width": 0.5
+}
