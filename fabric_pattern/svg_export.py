@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from .geometry import (
-    annular_sector_path_d,
-    closed_polygon_path_d,
+    outer_sector_arc_path_d,
     content_radius_rings_only_cm,
     content_radius_slices_only_cm,
     iter_electrode_slices,
     ring_center_radii,
-    strip_polygon_vertices,
+    strip_long_edges_path_d,
     view_box_half_extent_for_radius,
 )
 from .params import Params
@@ -61,7 +60,7 @@ def build_svg_fabric_rings(p: Params) -> str:
 
 def build_svg_fabric_slices(p: Params) -> str:
     """
-    Cut lines: closed path along each sector boundary + closed path for each strip outline.
+    Cut lines: outer arc per sector + strip long edges (outer arm only past neighbor intersection; hub X removed).
     Stroke only, red; no fill.
     """
     half = view_box_half_extent_for_radius(content_radius_slices_only_cm(p))
@@ -71,13 +70,13 @@ def build_svg_fabric_slices(p: Params) -> str:
         f'stroke-width="{STROKE_WIDTH_CM}" stroke-linecap="round" stroke-linejoin="round">'
     )
     parts.append('<g id="sector_outlines">')
-    for r0, r1, cdeg, sp in iter_electrode_slices(p):
-        d = annular_sector_path_d(r0, r1, cdeg, sp)
+    for _r0, r1, cdeg, sp in iter_electrode_slices(p):
+        d = outer_sector_arc_path_d(r1, cdeg, sp)
         parts.append(f'<path d="{d}"/>')
     parts.append("</g>")
     parts.append('<g id="strip_outlines">')
     for i in range(p.sector_count):
-        d = closed_polygon_path_d(strip_polygon_vertices(i, p))
+        d = strip_long_edges_path_d(i, p)
         if d:
             parts.append(f'<path d="{d}"/>')
     parts.append("</g>")

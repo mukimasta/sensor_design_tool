@@ -20,7 +20,8 @@ from .geometry import (
     content_radius_slices_only_cm,
     iter_electrode_slices,
     ring_center_radii,
-    strip_polygon_vertices,
+    strip_footprint_polygon_cm,
+    strip_long_edge_segments,
 )
 from .params import FIELD_SPEC, Params, params_from_strings, validate
 from .state import load_params, save_params
@@ -38,6 +39,9 @@ REDRAW_MS = 100
 SIDEBAR_MIN = 340
 
 PREVIEW_STROKE = "#ff0000"
+PREVIEW_BG = "#ffffff"
+PREVIEW_FILL_PIZZA = "#dbeafe"
+PREVIEW_FILL_RING = "#dcfce7"
 
 
 def _cm_to_canvas(x: float, y: float, cx: float, cy: float, s: float) -> tuple[float, float]:
@@ -45,10 +49,10 @@ def _cm_to_canvas(x: float, y: float, cx: float, cy: float, s: float) -> tuple[f
 
 
 def draw_preview(canvas: tk.Canvas, p: Params, layer: str) -> None:
-    """Match SVG: red stroke-only outlines; scale uses same half-extent as SVG (+1 cm margin)."""
+    """Same scale as SVG. Preview: blue wedge minus strips & hub; exports stay stroke-only."""
     canvas.delete("all")
     cx = cy = CANVAS_SIZE / 2
-    canvas.create_rectangle(0, 0, CANVAS_SIZE, CANVAS_SIZE, fill="#ffffff", outline="#d4d4d4")
+    canvas.create_rectangle(0, 0, CANVAS_SIZE, CANVAS_SIZE, fill=PREVIEW_BG, outline="#d4d4d4")
     canvas.create_line(0, cy, CANVAS_SIZE, cy, fill="#f0f0f0")
     canvas.create_line(cx, 0, cx, CANVAS_SIZE, fill="#f0f0f0")
 
@@ -61,30 +65,58 @@ def draw_preview(canvas: tk.Canvas, p: Params, layer: str) -> None:
 
     scale = (CANVAS_SIZE / 2) * 0.92 / half
 
-    def poly_flat(verts: list[tuple[float, float]]) -> list[float]:
-        flat: list[float] = []
-        for x, y in verts:
-            px, py = _cm_to_canvas(x, y, cx, cy, scale)
-            flat.extend([px, py])
-        return flat
+    if layer in ("fabric_rings", "all_layers"):
+        annuli: list[tuple[float, float]] = []
+        for rc in ring_center_radii(p):
+            r_in = max(0.0, rc - p.ring_width / 2.0)
+            r_out = rc + p.ring_width / 2.0
+            if r_in > 0:
+                annuli.append((r_in, r_out))
+        for r_in, r_out in sorted(annuli, key=lambda t: -t[1]):
+            ri, ro = r_in * scale, r_out * scale
+            canvas.create_oval(cx - ro, cy - ro, cx + ro, cy + ro, fill=PREVIEW_FILL_RING, outline="")
+            canvas.create_oval(cx - ri, cy - ri, cx + ri, cy + ri, fill=PREVIEW_BG, outline="")
+
+    if layer in ("fabric_slices", "all_layers"):
+        px0, py0 = _cm_to_canvas(0.0, 0.0, cx, cy, scale)
+        for r0, r1, cdeg, span in iter_electrode_slices(p):
+            outer, _ = annular_sector_polygons_cm(r0, r1, cdeg, span)
+            poly: list[float] = [px0, py0]
+            for x, y in outer:
+                px, py = _cm_to_canvas(x, y, cx, cy, scale)
+                poly.extend([px, py])
+            poly.extend([px0, py0])
+            canvas.create_polygon(poly, fill=PREVIEW_FILL_PIZZA, outline="")
+        for i in range(p.sector_count):
+            hole: list[float] = []
+            for x, y in strip_footprint_polygon_cm(i, p):
+                px, py = _cm_to_canvas(x, y, cx, cy, scale)
+                hole.extend([px, py])
+            canvas.create_polygon(hole, fill=PREVIEW_BG, outline="")
+        hub_px = (p.strip_width / 2.0) * scale
+        canvas.create_oval(
+            cx - hub_px,
+            cy - hub_px,
+            cx + hub_px,
+            cy + hub_px,
+            fill=PREVIEW_BG,
+            outline="",
+        )
 
     if layer in ("fabric_slices", "all_layers"):
         for r0, r1, cdeg, span in iter_electrode_slices(p):
             outer, _ = annular_sector_polygons_cm(r0, r1, cdeg, span)
-            poly: list[float] = []
-            px0, py0 = _cm_to_canvas(0.0, 0.0, cx, cy, scale)
-            poly.extend([px0, py0])
+            flat: list[float] = []
             for x, y in outer:
                 px, py = _cm_to_canvas(x, y, cx, cy, scale)
-                poly.extend([px, py])
-            canvas.create_polygon(poly, fill="", outline=PREVIEW_STROKE, width=1)
+                flat.extend([px, py])
+            if len(flat) >= 4:
+                canvas.create_line(*flat, fill=PREVIEW_STROKE, width=1)
         for i in range(p.sector_count):
-            canvas.create_polygon(
-                poly_flat(strip_polygon_vertices(i, p)),
-                fill="",
-                outline=PREVIEW_STROKE,
-                width=1,
-            )
+            for (x0, y0), (x1, y1) in strip_long_edge_segments(i, p):
+                ax, ay = _cm_to_canvas(x0, y0, cx, cy, scale)
+                bx, by = _cm_to_canvas(x1, y1, cx, cy, scale)
+                canvas.create_line(ax, ay, bx, by, fill=PREVIEW_STROKE, width=1)
 
     if layer in ("fabric_rings", "all_layers"):
         for rc in ring_center_radii(p):
@@ -161,6 +193,9 @@ class FabricPatternApp(ttk.Frame):
         bottom.grid(row=1, column=0, columnspan=2, sticky=tk.EW)
         ttk.Button(bottom, text="Save SVG", command=self._on_save).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(bottom, text="Export PDF", command=self._on_export_pdf).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(bottom, text="Export all → Downloads", command=self._on_export_all_downloads).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
         ttk.Button(bottom, text="Quit", command=self._quit).pack(side=tk.LEFT)
 
         self._do_redraw()
@@ -206,7 +241,8 @@ class FabricPatternApp(ttk.Frame):
             draw_preview(self._canvases[name], p, name)
         self._status_var.set(
             "Cut outlines: red stroke only, 1 cm margin, 1 SVG unit = 1 cm. "
-            "Save SVG / Export PDF: two files each (fabric_rings, fabric_slices)."
+            "Preview: blue electrode pizza minus strips/hub (not in SVG/PDF). "
+            "Export all → Downloads: 4 files to ~/Downloads (overwrites same names)."
         )
 
     def _on_save(self) -> None:
@@ -248,6 +284,31 @@ class FabricPatternApp(ttk.Frame):
         messagebox.showinfo(
             "Exported",
             f"Wrote fabric_rings.pdf and fabric_slices.pdf to:\n{folder.resolve()}",
+        )
+
+    def _on_export_all_downloads(self) -> None:
+        p = self._try_params()
+        if p is None:
+            messagebox.showerror("Cannot export", "Fix inputs until previews are valid.")
+            return
+        folder = Path.home() / "Downloads"
+        folder.mkdir(parents=True, exist_ok=True)
+        svgs = {
+            "fabric_rings.svg": build_svg_fabric_rings(p),
+            "fabric_slices.svg": build_svg_fabric_slices(p),
+        }
+        try:
+            for name, svg in svgs.items():
+                (folder / name).write_text(svg, encoding="utf-8")
+            export_cut_pdfs(p, folder)
+        except Exception as e:
+            messagebox.showerror("Export failed", str(e))
+            return
+        self._status_var.set(f"Exported 4 files to {folder.resolve()}")
+        messagebox.showinfo(
+            "Exported",
+            f"Wrote 4 files (fabric_rings.svg, fabric_slices.svg, "
+            f"fabric_rings.pdf, fabric_slices.pdf) to:\n{folder.resolve()}",
         )
 
 
