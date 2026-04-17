@@ -1,9 +1,12 @@
 {
   "ring_count": 4,
   "ring_center_diameter_min": 3.0,
-  "ring_center_diameter_max": 8.0,
+  "ring_center_diameter_max": 9.0,
   "ring_width": 0.5,
   "sector_count": 16,
   "electrode_outer_diameter": 10.0,
-  "strip_width": 0.3
+  "strip_width": 0.3,
+  "outer_arc_tab_level": 4,
+  "ring_tab_on_outer": true,
+  "ring_tab_on_inner": true
 }

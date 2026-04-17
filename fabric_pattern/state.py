@@ -7,7 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, cast
 
-from .params import DEFAULT, FIELD_SPEC, Params, raw_value_for_param
+from .params import DEFAULT, FIELD_SPEC, OUTER_ARC_TAB_LEVEL_MAX, Params, parse_value, raw_value_for_param
 
 # Same location as before the package split: sensor_design/.multilayer_pattern_gui_state.json
 STATE_PATH = Path(__file__).resolve().parent.parent / ".multilayer_pattern_gui_state.json"
@@ -32,8 +32,18 @@ def load_params() -> Params:
             v = cast(Any, val)
             if kind == "int":
                 kwargs[key] = int(v)
+            elif kind == "bool":
+                if isinstance(v, bool):
+                    kwargs[key] = v
+                elif isinstance(v, (int, float)):
+                    kwargs[key] = bool(int(v))
+                else:
+                    kwargs[key] = parse_value(str(v).strip(), "bool")
             else:
                 kwargs[key] = float(v)
+        kwargs["outer_arc_tab_level"] = max(
+            0, min(OUTER_ARC_TAB_LEVEL_MAX, int(kwargs["outer_arc_tab_level"]))
+        )
         return Params(**kwargs)
     except (OSError, ValueError, TypeError):
         return DEFAULT

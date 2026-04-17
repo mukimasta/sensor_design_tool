@@ -19,11 +19,21 @@ from .geometry import (
     content_radius_rings_only_cm,
     content_radius_slices_only_cm,
     iter_electrode_slices,
+    electrode_inter_sector_gap_outer_arc_polyline_cm,
+    electrode_sector_outer_arc_polyline_cm,
     ring_center_radii,
+    ring_circle_cut_polylines_cm,
     strip_footprint_polygon_cm,
     strip_long_edge_segments,
 )
-from .params import FIELD_SPEC, Params, params_from_strings, validate
+from .params import (
+    FIELD_SPEC,
+    OUTER_ARC_TAB_LEVEL_MAX,
+    Params,
+    outer_arc_tab_width_cm,
+    params_from_strings,
+    validate,
+)
 from .state import load_params, save_params
 from .pdf_export import export_cut_pdfs
 from .svg_export import build_svg_fabric_rings, build_svg_fabric_slices
@@ -48,6 +58,42 @@ def _cm_to_canvas(x: float, y: float, cx: float, cy: float, s: float) -> tuple[f
     return (cx + x * s, cy + y * s)
 
 
+def _preview_ring_boundary_stroke(
+    canvas: tk.Canvas,
+    cx: float,
+    cy: float,
+    r_cm: float,
+    scale: float,
+    *,
+    tab_cm: float,
+    use_tab: bool,
+) -> None:
+    if use_tab and tab_cm > 0:
+        for ch in ring_circle_cut_polylines_cm(r_cm, tab_cm):
+            flat: list[float] = []
+            for x, y in ch:
+                px, py = _cm_to_canvas(x, y, cx, cy, scale)
+                flat.extend([px, py])
+            if len(flat) >= 4:
+                canvas.create_line(*flat, fill=PREVIEW_STROKE, width=1)
+    else:
+        r_px = r_cm * scale
+        canvas.create_oval(cx - r_px, cy - r_px, cx + r_px, cy + r_px, outline=PREVIEW_STROKE, width=1)
+
+
+def _preview_ring_fills(canvas: tk.Canvas, cx: float, cy: float, p: Params, scale: float) -> None:
+    annuli: list[tuple[float, float]] = []
+    for rc in ring_center_radii(p):
+        r_in = max(0.0, rc - p.ring_width / 2.0)
+        r_out = rc + p.ring_width / 2.0
+        if r_in > 0:
+            annuli.append((r_in, r_out))
+    for r_in, r_out in sorted(annuli, key=lambda t: -t[1]):
+        ri, ro = r_in * scale, r_out * scale
+        canvas.create_oval(cx - ro, cy - ro, cx + ro, cy + ro, fill=PREVIEW_FILL_RING, outline="")
+        canvas.create_oval(cx - ri, cy - ri, cx + ri, cy + ri, fill=PREVIEW_BG, outline="")
+
+
 def draw_preview(canvas: tk.Canvas, p: Params, layer: str) -> None:
     """Same scale as SVG. Preview: blue wedge minus strips & hub; exports stay stroke-only."""
     canvas.delete("all")
@@ -65,17 +111,8 @@ def draw_preview(canvas: tk.Canvas, p: Params, layer: str) -> None:
 
     scale = (CANVAS_SIZE / 2) * 0.92 / half
 
-    if layer in ("fabric_rings", "all_layers"):
-        annuli: list[tuple[float, float]] = []
-        for rc in ring_center_radii(p):
-            r_in = max(0.0, rc - p.ring_width / 2.0)
-            r_out = rc + p.ring_width / 2.0
-            if r_in > 0:
-                annuli.append((r_in, r_out))
-        for r_in, r_out in sorted(annuli, key=lambda t: -t[1]):
-            ri, ro = r_in * scale, r_out * scale
-            canvas.create_oval(cx - ro, cy - ro, cx + ro, cy + ro, fill=PREVIEW_FILL_RING, outline="")
-            canvas.create_oval(cx - ri, cy - ri, cx + ri, cy + ri, fill=PREVIEW_BG, outline="")
+    if layer == "fabric_rings":
+        _preview_ring_fills(canvas, cx, cy, p, scale)
 
     if layer in ("fabric_slices", "all_layers"):
         px0, py0 = _cm_to_canvas(0.0, 0.0, cx, cy, scale)
@@ -103,15 +140,27 @@ def draw_preview(canvas: tk.Canvas, p: Params, layer: str) -> None:
             outline="",
         )
 
+    if layer == "all_layers":
+        _preview_ring_fills(canvas, cx, cy, p, scale)
+
     if layer in ("fabric_slices", "all_layers"):
-        for r0, r1, cdeg, span in iter_electrode_slices(p):
-            outer, _ = annular_sector_polygons_cm(r0, r1, cdeg, span)
+        tab_cm = outer_arc_tab_width_cm(p)
+        for sector_i, (_r0, r1, cdeg, span) in enumerate(iter_electrode_slices(p)):
+            arc_pts = electrode_sector_outer_arc_polyline_cm(sector_i, p, tab_cm)
             flat: list[float] = []
-            for x, y in outer:
+            for x, y in arc_pts:
                 px, py = _cm_to_canvas(x, y, cx, cy, scale)
                 flat.extend([px, py])
             if len(flat) >= 4:
                 canvas.create_line(*flat, fill=PREVIEW_STROKE, width=1)
+        for gap_lo in range(p.sector_count):
+            gap_pts = electrode_inter_sector_gap_outer_arc_polyline_cm(gap_lo, p)
+            gflat: list[float] = []
+            for x, y in gap_pts:
+                px, py = _cm_to_canvas(x, y, cx, cy, scale)
+                gflat.extend([px, py])
+            if len(gflat) >= 4:
+                canvas.create_line(*gflat, fill=PREVIEW_STROKE, width=1)
         for i in range(p.sector_count):
             for (x0, y0), (x1, y1) in strip_long_edge_segments(i, p):
                 ax, ay = _cm_to_canvas(x0, y0, cx, cy, scale)
@@ -119,14 +168,17 @@ def draw_preview(canvas: tk.Canvas, p: Params, layer: str) -> None:
                 canvas.create_line(ax, ay, bx, by, fill=PREVIEW_STROKE, width=1)
 
     if layer in ("fabric_rings", "all_layers"):
+        ring_tab_cm = outer_arc_tab_width_cm(p)
         for rc in ring_center_radii(p):
             r_in = max(0.0, rc - p.ring_width / 2.0)
             r_out = rc + p.ring_width / 2.0
             if r_in > 0:
-                ri = r_in * scale
-                ro = r_out * scale
-                canvas.create_oval(cx - ri, cy - ri, cx + ri, cy + ri, outline=PREVIEW_STROKE, width=1)
-                canvas.create_oval(cx - ro, cy - ro, cx + ro, cy + ro, outline=PREVIEW_STROKE, width=1)
+                _preview_ring_boundary_stroke(
+                    canvas, cx, cy, r_in, scale, tab_cm=ring_tab_cm, use_tab=p.ring_tab_on_inner
+                )
+            _preview_ring_boundary_stroke(
+                canvas, cx, cy, r_out, scale, tab_cm=ring_tab_cm, use_tab=p.ring_tab_on_outer
+            )
 
 
 class FabricPatternApp(ttk.Frame):
@@ -136,6 +188,7 @@ class FabricPatternApp(ttk.Frame):
         self.pack(fill=tk.BOTH, expand=True)
         self._after_id: str | None = None
         self._vars: dict[str, tk.StringVar] = {}
+        self._bool_vars: dict[str, tk.BooleanVar] = {}
         self._status_var = tk.StringVar(value="")
         self._initial_params = load_params()
 
@@ -149,13 +202,47 @@ class FabricPatternApp(ttk.Frame):
         form = ttk.Frame(sidebar)
         form.pack(fill=tk.X)
 
-        for row, (key, label, _kind) in enumerate(FIELD_SPEC):
-            v = tk.StringVar(value=str(getattr(self._initial_params, key)))
-            self._vars[key] = v
-            v.trace_add("write", self._schedule_redraw)
-            ttk.Label(form, text=label).grid(row=row, column=0, sticky=tk.W, padx=(0, 6), pady=3)
-            ttk.Entry(form, textvariable=v, width=14).grid(row=row, column=1, sticky=tk.EW, pady=3)
+        for row, (key, label, kind) in enumerate(FIELD_SPEC):
+            if kind == "bool":
+                bv = tk.BooleanVar(value=bool(getattr(self._initial_params, key)))
+                self._bool_vars[key] = bv
+                ttk.Checkbutton(
+                    form,
+                    text=label,
+                    variable=bv,
+                    command=self._schedule_redraw,
+                ).grid(row=row, column=0, columnspan=2, sticky=tk.W, pady=2)
+            else:
+                v = tk.StringVar(value=str(getattr(self._initial_params, key)))
+                self._vars[key] = v
+                v.trace_add("write", self._schedule_redraw)
+                ttk.Label(form, text=label).grid(row=row, column=0, sticky=tk.W, padx=(0, 6), pady=3)
+                ttk.Entry(form, textvariable=v, width=14).grid(row=row, column=1, sticky=tk.EW, pady=3)
         form.columnconfigure(1, weight=1)
+
+        tab_bar = ttk.Frame(sidebar)
+        tab_bar.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(
+            tab_bar,
+            text="Outer arc tab (0–4 · per end: level × d/200)",
+            font=("TkDefaultFont", 9),
+        ).pack(anchor=tk.W)
+        _tab_scale = ttk.Scale(tab_bar, from_=0, to=4, orient=tk.HORIZONTAL, takefocus=0)
+
+        def _sync_tab_scale(_v: str = "") -> None:
+            try:
+                tv = int(float(self._vars["outer_arc_tab_level"].get()))
+            except (ValueError, tk.TclError):
+                return
+            tv = max(0, min(OUTER_ARC_TAB_LEVEL_MAX, tv))
+            _tab_scale.set(float(tv))
+
+        self._vars["outer_arc_tab_level"].trace_add("write", lambda *_a: _sync_tab_scale())
+        _tab_scale.configure(
+            command=lambda v: self._vars["outer_arc_tab_level"].set(str(int(round(float(v)))))
+        )
+        _tab_scale.pack(fill=tk.X)
+        _sync_tab_scale()
 
         ttk.Label(
             sidebar,
@@ -213,7 +300,12 @@ class FabricPatternApp(ttk.Frame):
 
     def _try_params(self) -> Params | None:
         try:
-            values = {key: self._vars[key].get() for key, _l, _k in FIELD_SPEC}
+            values: dict[str, str] = {}
+            for key, _l, kind in FIELD_SPEC:
+                if kind == "bool":
+                    values[key] = "true" if self._bool_vars[key].get() else "false"
+                else:
+                    values[key] = self._vars[key].get()
             p = params_from_strings(values)
         except ValueError:
             return None

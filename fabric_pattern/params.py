@@ -24,6 +24,9 @@ class Params:
     sector_count: int = 16
     electrode_outer_diameter: float = 40.0
     strip_width: float = 0.5
+    outer_arc_tab_level: int = 0  # 0–4: per-end tab = level × (electrode_outer_diameter / 200)
+    ring_tab_on_outer: bool = False  # ring cut: gaps on outer circle at 0° & 180° (uses outer_arc tab length)
+    ring_tab_on_inner: bool = False  # same on inner circle
 
     @property
     def ring_center_radius_min(self) -> float:
@@ -38,6 +41,18 @@ class Params:
         return self.electrode_outer_diameter / 2.0
 
 
+# Outer-arc tab: levels 0–4; each step adds (1/200) × electrode_outer_diameter to the per-end trim.
+OUTER_ARC_TAB_LEVEL_MAX = 4
+OUTER_ARC_TAB_DIAMETER_DIVISOR = 200
+
+
+def outer_arc_tab_width_cm(p: Params) -> float:
+    """Per-end arc length along outer polyline to leave as tab (no cut in SVG path)."""
+    lv = max(0, min(OUTER_ARC_TAB_LEVEL_MAX, int(p.outer_arc_tab_level)))
+    d = float(p.electrode_outer_diameter)
+    return lv * (d / float(OUTER_ARC_TAB_DIAMETER_DIVISOR))
+
+
 DEFAULT = Params()
 
 FIELD_ROWS: tuple[tuple[str, str, str], ...] = (
@@ -48,6 +63,13 @@ FIELD_ROWS: tuple[tuple[str, str, str], ...] = (
     ("sector_count", "sector_count", "int"),
     ("electrode_outer_diameter", "electrode_outer_diameter [cm]", "float"),
     ("strip_width", "strip_width [cm]", "float"),
+    (
+        "outer_arc_tab_level",
+        "outer_arc_tab_level [0–4, per end: level × diameter/200 on sector outer arc]",
+        "int",
+    ),
+    ("ring_tab_on_outer", "ring_tab_on_outer [cut gaps on ring outer circle at 0° & 180°]", "bool"),
+    ("ring_tab_on_inner", "ring_tab_on_inner [cut gaps on ring inner circle at 0° & 180°]", "bool"),
 )
 
 
@@ -57,6 +79,8 @@ def _field_labels() -> tuple[tuple[str, str, str], ...]:
         val = getattr(DEFAULT, key)
         if kind == "int":
             d = str(int(val))
+        elif kind == "bool":
+            d = "true" if val else "false"
         else:
             d = str(int(val)) if val == int(val) else str(val)
         rows.append((key, f"{label} (default {d})", kind))
@@ -66,17 +90,24 @@ def _field_labels() -> tuple[tuple[str, str, str], ...]:
 FIELD_SPEC = _field_labels()
 
 
-def parse_value(raw: str, kind: str) -> int | float:
+def parse_value(raw: str, kind: str) -> int | float | bool:
     raw = raw.strip()
     if raw == "":
         raise ValueError("empty")
     if kind == "int":
         return int(raw, 10)
+    if kind == "bool":
+        lo = raw.lower()
+        if lo in ("1", "true", "yes", "on"):
+            return True
+        if lo in ("0", "false", "no", "off"):
+            return False
+        raise ValueError("expected true/false")
     return float(raw)
 
 
 def params_from_strings(values: dict[str, str]) -> Params:
-    kwargs: dict = {}
+    kwargs: dict[str, int | float | bool] = {}
     for key, _label, kind in FIELD_SPEC:
         kwargs[key] = parse_value(values[key], kind)
     return Params(**kwargs)
@@ -97,6 +128,8 @@ def validate(p: Params) -> str | None:
         return "electrode_outer_diameter must be positive."
     if p.ring_center_diameter_min <= p.ring_width:
         return "Need ring_center_diameter_min > ring_width (inner ring outline inside the mat)."
+    if p.outer_arc_tab_level < 0 or p.outer_arc_tab_level > OUTER_ARC_TAB_LEVEL_MAX:
+        return f"outer_arc_tab_level must be 0–{OUTER_ARC_TAB_LEVEL_MAX}."
     return None
 
 
