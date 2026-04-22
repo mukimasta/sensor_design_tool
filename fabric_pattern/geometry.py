@@ -23,6 +23,47 @@ def ring_center_radii(p: Params) -> list[float]:
     ]
 
 
+def ring_center_spacing_cm(p: Params) -> float | None:
+    """Radial distance between adjacent ring centers (same for all gaps); None if only one ring."""
+    if p.ring_count < 2:
+        return None
+    return (p.ring_center_radius_max - p.ring_center_radius_min) / (p.ring_count - 1)
+
+
+def ring_annular_gap_radial_cm(p: Params) -> float | None:
+    """
+    Radial gap between adjacent annuli: inner ring outer edge to outer ring inner edge
+    on the same radial line (center spacing minus ring_width). None if only one ring.
+    """
+    s = ring_center_spacing_cm(p)
+    if s is None:
+        return None
+    return s - p.ring_width
+
+
+def fabric_slices_square_side_cm(p: Params) -> float:
+    """Axis-aligned square cut around electrode: side = electrode_outer_diameter + slice_square_side_extra_cm."""
+    return float(p.electrode_outer_diameter) + float(p.slice_square_side_extra_cm)
+
+
+def fabric_slices_square_half_side_cm(p: Params) -> float:
+    return fabric_slices_square_side_cm(p) / 2.0
+
+
+def iter_board_drill_hole_centers_cm(p: Params):
+    """
+    Board-layer drill holes at the same radii/angles as ring centers: innermost ring first;
+    per ring 0°, 90°, 180°, 270° on that ring's center radius. Yields (x, y) in cm.
+    No yields if board_drill_hole_diameter is 0.
+    """
+    if p.board_drill_hole_diameter <= 0:
+        return
+    for rc in ring_center_radii(p):
+        for deg in (0, 90, 180, 270):
+            rad = math.radians(deg)
+            yield (rc * math.cos(rad), rc * math.sin(rad))
+
+
 def beat_center_degrees(i: int, p: Params) -> float:
     return (360.0 / p.sector_count) * i
 
@@ -269,6 +310,17 @@ def electrode_inter_sector_gap_outer_arc_polyline_cm(sector_lo: int, p: Params, 
     return polyline_short_arc_two_points_on_circle(R, p_m, p_p, nseg)
 
 
+def inter_sector_gap_outer_arc_length_cm(p: Params) -> float:
+    """Polyline length along outer rim (r = electrode outer) of the cut gap between two adjacent sectors."""
+    pts = electrode_inter_sector_gap_outer_arc_polyline_cm(0, p)
+    if len(pts) < 2:
+        return 0.0
+    return sum(
+        math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+        for i in range(len(pts) - 1)
+    )
+
+
 def path_d_from_points(pts: list[tuple[float, float]]) -> str:
     if len(pts) < 2:
         return ""
@@ -442,9 +494,7 @@ def content_radius_cm(p: Params) -> float:
     """Max radius from origin that any cut geometry reaches (cm)."""
     centers = ring_center_radii(p)
     ring_env = max(centers) + p.ring_width / 2.0
-    elec_r = p.electrode_outer_radius
-    strip_r = math.hypot(elec_r, p.strip_width / 2.0)
-    return max(ring_env, elec_r, strip_r)
+    return max(ring_env, content_radius_slices_only_cm(p), p.board_outer_radius)
 
 
 def content_radius_rings_only_cm(p: Params) -> float:
@@ -454,10 +504,39 @@ def content_radius_rings_only_cm(p: Params) -> float:
 
 
 def content_radius_slices_only_cm(p: Params) -> float:
-    """Bounding radius for sector + strip cut lines."""
+    """Bounding radius for sector + strip cut lines + outer square corners."""
     elec_r = p.electrode_outer_radius
     strip_r = math.hypot(elec_r, p.strip_width / 2.0)
-    return max(elec_r, strip_r)
+    h = fabric_slices_square_half_side_cm(p)
+    square_corner_r = h * math.sqrt(2.0)
+    return max(elec_r, strip_r, square_corner_r)
+
+
+def content_radius_board_cm(p: Params) -> float:
+    """board_outer_radius — used for validation vs drill extent, not for viewBox zoom."""
+    return p.board_outer_radius
+
+
+def content_radius_board_drill_extent_cm(p: Params) -> float:
+    """Outermost board drill hole edge from origin (cm). 0 if board_drill_hole_diameter is 0."""
+    if p.board_drill_hole_diameter <= 0:
+        return 0.0
+    max_rc = max(ring_center_radii(p))
+    return max_rc + p.board_drill_hole_diameter / 2.0
+
+
+def content_radius_unified_cm(p: Params) -> float:
+    """
+    Max of rings / slices / board drill pattern — same framing for preview and stacked SVGs.
+
+    Does not use board_outer_diameter: that parameter can be much larger than the fabric and
+    would shrink the whole drawing to a tiny blob in the center if used as the view extent.
+    """
+    return max(
+        content_radius_rings_only_cm(p),
+        content_radius_slices_only_cm(p),
+        content_radius_board_drill_extent_cm(p),
+    )
 
 
 def view_box_half_extent_for_radius(content_radius: float) -> float:

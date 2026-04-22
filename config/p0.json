@@ -1,0 +1,15 @@
+{
+  "ring_count": 3,
+  "ring_center_diameter_min": 2.0,
+  "ring_center_diameter_max": 8.0,
+  "ring_width": 1.0,
+  "sector_count": 8,
+  "electrode_outer_diameter": 10.0,
+  "strip_width": 0.5,
+  "slice_square_side_extra_cm": 1.0,
+  "outer_arc_tab_level": 4,
+  "ring_tab_on_outer": true,
+  "ring_tab_on_inner": true,
+  "board_outer_diameter": 60.0,
+  "board_drill_hole_diameter": 0.1
+}

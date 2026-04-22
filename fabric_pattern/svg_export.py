@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from .geometry import (
     electrode_inter_sector_gap_outer_arc_polyline_cm,
+    fabric_slices_square_half_side_cm,
     outer_sector_arc_path_d,
     path_d_from_points,
-    content_radius_rings_only_cm,
-    content_radius_slices_only_cm,
+    content_radius_unified_cm,
     iter_electrode_slices,
     ring_circle_cut_path_d_cm,
+    iter_board_drill_hole_centers_cm,
     ring_center_radii,
     strip_long_edges_path_d,
     view_box_half_extent_for_radius,
@@ -41,10 +42,10 @@ def build_svg_fabric_rings(p: Params) -> str:
     """
     Cut lines: inner and outer circle per ring (annulus boundaries only).
     Optional tab gaps at 0° and 180° on inner and/or outer circle (uses outer_arc tab arc length).
-    Stroke only, red; no fill.
+    Stroke only, red; no fill. ViewBox matches rings/slices/board (unified extent).
     """
-    half = view_box_half_extent_for_radius(content_radius_rings_only_cm(p))
-    parts = _svg_root_lines(half, "fabric_rings — cut outlines (cm)")
+    half = view_box_half_extent_for_radius(content_radius_unified_cm(p))
+    parts = _svg_root_lines(half, "fabric_rings — cut outlines (cm), unified viewBox")
     parts.append(
         f'<g id="fabric_rings" fill="none" stroke="{CUT_STROKE}" '
         f'stroke-width="{STROKE_WIDTH_CM}" stroke-linecap="round" stroke-linejoin="round">'
@@ -75,14 +76,22 @@ def build_svg_fabric_rings(p: Params) -> str:
 def build_svg_fabric_slices(p: Params) -> str:
     """
     Cut lines: outer arc per sector (optional end tabs: level × diameter/200 per end) + strip long edges.
-    Stroke only, red; no fill.
+    Axis-aligned square frame: side = electrode_outer_diameter + slice_square_side_extra_cm.
+    Stroke only, red; no fill. ViewBox matches rings/slices/board (unified extent).
     """
-    half = view_box_half_extent_for_radius(content_radius_slices_only_cm(p))
-    parts = _svg_root_lines(half, "fabric_slices — cut outlines (cm)")
+    half = view_box_half_extent_for_radius(content_radius_unified_cm(p))
+    parts = _svg_root_lines(half, "fabric_slices — cut outlines (cm), unified viewBox")
     parts.append(
         f'<g id="fabric_slices" fill="none" stroke="{CUT_STROKE}" '
         f'stroke-width="{STROKE_WIDTH_CM}" stroke-linecap="round" stroke-linejoin="round">'
     )
+    hs = fabric_slices_square_half_side_cm(p)
+    side = 2.0 * hs
+    parts.append('<g id="fabric_square_outline">')
+    parts.append(
+        f'<rect x="{-hs:.6g}" y="{-hs:.6g}" width="{side:.6g}" height="{side:.6g}"/>'
+    )
+    parts.append("</g>")
     parts.append('<g id="sector_outlines">')
     tab = outer_arc_tab_width_cm(p)
     for sector_i, (_r0, r1, cdeg, sp) in enumerate(iter_electrode_slices(p)):
@@ -104,6 +113,27 @@ def build_svg_fabric_slices(p: Params) -> str:
         d = strip_long_edges_path_d(i, p)
         if d:
             parts.append(f'<path d="{d}"/>')
+    parts.append("</g>")
+    parts.append("</g></svg>")
+    return "\n".join(parts)
+
+
+def build_svg_board(p: Params) -> str:
+    """
+    Board layer: drill holes at ring-center radii (inner ring first; 0°/90°/180°/270° per ring).
+    No outer board outline. Stroke only, red.
+    """
+    half = view_box_half_extent_for_radius(content_radius_unified_cm(p))
+    parts = _svg_root_lines(half, "board — drill holes (same viewBox framing as rings/slices)")
+    parts.append(
+        f'<g id="board" fill="none" stroke="{CUT_STROKE}" '
+        f'stroke-width="{STROKE_WIDTH_CM}" stroke-linecap="round" stroke-linejoin="round">'
+    )
+    parts.append('<g id="board_drill_holes">')
+    r_h = p.board_drill_hole_diameter / 2.0
+    if r_h > 0:
+        for x, y in iter_board_drill_hole_centers_cm(p):
+            parts.append(f'<circle cx="{x:.6g}" cy="{y:.6g}" r="{r_h:.6g}"/>')
     parts.append("</g>")
     parts.append("</g></svg>")
     return "\n".join(parts)
