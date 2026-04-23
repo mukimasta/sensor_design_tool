@@ -17,16 +17,89 @@ from .geometry import (
     ring_center_radii,
     strip_long_edges_path_d,
     view_box_half_extent_for_radius,
+    largest_ring_outer_radius_cm,
+    fiducial_centers_cm,
+    FIDUCIAL_RADIUS_CM,
+    content_radius_fiducials_cm,
 )
 from .params import Params, outer_arc_tab_width_cm
 
 # Cutting lines: red hairline in cm user space (0.001 cm = 0.01 mm).
 CUT_STROKE = "#ff0000"
 STROKE_WIDTH_CM = "0.001"
+# Board SVG: duplicate of fabric_slices layer (same group id + paths) in blue; plus fiducials.
+BOARD_REF_STROKE = "#2563eb"
+# Reference strokes must be thicker than STROKE_WIDTH_CM or they disappear in PDF/viewer at typical zoom.
+BOARD_REFERENCE_STROKE_WIDTH_CM = "0.03"
 
 
 def _xml_escape(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _svg_fiducial_group_lines(p: Params) -> list[str]:
+    """Four 1 mm circles at electrode-corner locations; blue stroke, fill none."""
+    lines = [
+        f'<g id="fiducials" fill="none" stroke="{BOARD_REF_STROKE}" '
+        f'stroke-width="{BOARD_REFERENCE_STROKE_WIDTH_CM}" stroke-linecap="round" stroke-linejoin="round">',
+    ]
+    r = FIDUCIAL_RADIUS_CM
+    for x, y in fiducial_centers_cm(p):
+        lines.append(f'<circle cx="{x:.6g}" cy="{y:.6g}" r="{r:.6g}"/>')
+    lines.append("</g>")
+    return lines
+
+
+def _svg_fabric_slices_inner_geometry_lines(p: Params) -> list[str]:
+    """Square frame + sector / gap / strip paths (shared by red fabric_slices export and blue board overlay)."""
+    lines: list[str] = []
+    hs = fabric_slices_square_half_side_cm(p)
+    side = 2.0 * hs
+    lines.append('<g id="fabric_square_outline">')
+    lines.append(
+        f'<rect x="{-hs:.6g}" y="{-hs:.6g}" width="{side:.6g}" height="{side:.6g}"/>'
+    )
+    lines.append("</g>")
+    lines.append('<g id="sector_outlines">')
+    tab = outer_arc_tab_width_cm(p)
+    for sector_i, (_r0, r1, cdeg, sp) in enumerate(iter_electrode_slices(p)):
+        d = outer_sector_arc_path_d(
+            r1, cdeg, sp, tab, sector_i=sector_i, p=p
+        )
+        if d:
+            lines.append(f'<path d="{d}"/>')
+    lines.append("</g>")
+    lines.append('<g id="inter_sector_gap_outlines">')
+    for gap_lo in range(p.sector_count):
+        gp = electrode_inter_sector_gap_outer_arc_polyline_cm(gap_lo, p)
+        d = path_d_from_points(gp)
+        if d:
+            lines.append(f'<path d="{d}"/>')
+    lines.append("</g>")
+    lines.append('<g id="strip_outlines">')
+    for i in range(p.sector_count):
+        d = strip_long_edges_path_d(i, p)
+        if d:
+            lines.append(f'<path d="{d}"/>')
+    lines.append("</g>")
+    return lines
+
+
+def _svg_fabric_slices_group_lines(
+    p: Params,
+    *,
+    stroke: str,
+    stroke_width_cm: str,
+    group_id: str,
+) -> list[str]:
+    """One `<g id=…>` wrapping the fabric_slices geometry (square, sectors, gaps, strips)."""
+    lines = [
+        f'<g id="{group_id}" fill="none" stroke="{stroke}" '
+        f'stroke-width="{stroke_width_cm}" stroke-linecap="round" stroke-linejoin="round">',
+    ]
+    lines.extend(_svg_fabric_slices_inner_geometry_lines(p))
+    lines.append("</g>")
+    return lines
 
 
 def _svg_root_lines(half_cm: float, title: str) -> list[str]:
@@ -107,50 +180,49 @@ def build_svg_fabric_slices(p: Params) -> str:
     """
     half = view_box_half_extent_for_radius(content_radius_unified_cm(p))
     parts = _svg_root_lines(half, "fabric_slices — cut outlines (cm), unified viewBox")
+    parts.extend(
+        _svg_fabric_slices_group_lines(
+            p,
+            stroke=CUT_STROKE,
+            stroke_width_cm=STROKE_WIDTH_CM,
+            group_id="fabric_slices",
+        )
+    )
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def build_svg_ring_max_envelope(p: Params) -> str:
+    """
+    Single circle: diameter = ring_center_diameter_max + ring_width (outer boundary of largest ring).
+    Red stroke only; viewBox tight to this circle + standard margin.
+    """
+    r_ring = largest_ring_outer_radius_cm(p)
+    half = view_box_half_extent_for_radius(r_ring)
+    parts = _svg_root_lines(half, "ring_max_envelope — φ_center_max + ring_width (cm)")
     parts.append(
-        f'<g id="fabric_slices" fill="none" stroke="{CUT_STROKE}" '
+        f'<g id="ring_max_envelope" fill="none" stroke="{CUT_STROKE}" '
         f'stroke-width="{STROKE_WIDTH_CM}" stroke-linecap="round" stroke-linejoin="round">'
     )
-    hs = fabric_slices_square_half_side_cm(p)
-    side = 2.0 * hs
-    parts.append('<g id="fabric_square_outline">')
-    parts.append(
-        f'<rect x="{-hs:.6g}" y="{-hs:.6g}" width="{side:.6g}" height="{side:.6g}"/>'
-    )
-    parts.append("</g>")
-    parts.append('<g id="sector_outlines">')
-    tab = outer_arc_tab_width_cm(p)
-    for sector_i, (_r0, r1, cdeg, sp) in enumerate(iter_electrode_slices(p)):
-        d = outer_sector_arc_path_d(
-            r1, cdeg, sp, tab, sector_i=sector_i, p=p
-        )
-        if d:
-            parts.append(f'<path d="{d}"/>')
-    parts.append("</g>")
-    parts.append('<g id="inter_sector_gap_outlines">')
-    for gap_lo in range(p.sector_count):
-        gp = electrode_inter_sector_gap_outer_arc_polyline_cm(gap_lo, p)
-        d = path_d_from_points(gp)
-        if d:
-            parts.append(f'<path d="{d}"/>')
-    parts.append("</g>")
-    parts.append('<g id="strip_outlines">')
-    for i in range(p.sector_count):
-        d = strip_long_edges_path_d(i, p)
-        if d:
-            parts.append(f'<path d="{d}"/>')
-    parts.append("</g>")
+    parts.append(f'<circle cx="0" cy="0" r="{r_ring:.6g}"/>')
     parts.append("</g></svg>")
     return "\n".join(parts)
 
 
 def build_svg_board(p: Params) -> str:
     """
-    Board layer: one rounded-rect cut per ring, center on ring outer circle, 0°/180° by ring; long = tangential.
-    No outer board outline. Stroke only, red.
+    Board layer: red ring-slot cuts. Second group is the same ``fabric_slices`` geometry as
+    ``fabric_slices.svg`` (id ``fabric_slices``): square + sector arcs + gaps + strip edges — duplicated here
+    in blue for alignment. Blue 1 mm fiducials at electrode corners. Blue strokes use
+    BOARD_REFERENCE_STROKE_WIDTH_CM; red cuts use hairline STROKE_WIDTH_CM for laser.
     """
-    half = view_box_half_extent_for_radius(content_radius_unified_cm(p))
-    parts = _svg_root_lines(half, "board — slots (same viewBox framing as rings/slices)")
+    half = view_box_half_extent_for_radius(
+        max(content_radius_unified_cm(p), content_radius_fiducials_cm(p))
+    )
+    parts = _svg_root_lines(
+        half,
+        "board — red slots + blue fabric_slices (same paths as fabric_slices.svg) + fiducials",
+    )
     parts.append(
         f'<g id="board" fill="none" stroke="{CUT_STROKE}" '
         f'stroke-width="{STROKE_WIDTH_CM}" stroke-linecap="round" stroke-linejoin="round">'
@@ -160,5 +232,15 @@ def build_svg_board(p: Params) -> str:
         if d:
             parts.append(f'<path d="{d}"/>')
     parts.append("</g>")
-    parts.append("</g></svg>")
+    parts.append("</g>")
+    parts.extend(
+        _svg_fabric_slices_group_lines(
+            p,
+            stroke=BOARD_REF_STROKE,
+            stroke_width_cm=BOARD_REFERENCE_STROKE_WIDTH_CM,
+            group_id="fabric_slices",
+        )
+    )
+    parts.extend(_svg_fiducial_group_lines(p))
+    parts.append("</svg>")
     return "\n".join(parts)

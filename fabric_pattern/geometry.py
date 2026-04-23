@@ -9,6 +9,10 @@ from .params import Params, outer_arc_tab_width_cm, strip_inner_tab_width_cm
 # 1 user unit in SVG = 1 cm; viewBox margin around content (cm).
 SVG_MARGIN_CM = 1.0
 
+# Registration fiducials: 1 mm diameter circles at electrode square corners (see fiducial_centers_cm).
+FIDUCIAL_DIAMETER_CM = 0.1
+FIDUCIAL_RADIUS_CM = FIDUCIAL_DIAMETER_CM / 2.0
+
 
 def ring_center_radii(p: Params) -> list[float]:
     if p.ring_count < 1:
@@ -28,6 +32,11 @@ def ring_center_spacing_cm(p: Params) -> float | None:
     if p.ring_count < 2:
         return None
     return (p.ring_center_radius_max - p.ring_center_radius_min) / (p.ring_count - 1)
+
+
+def largest_ring_outer_radius_cm(p: Params) -> float:
+    """Outer radius of the largest fabric ring: R_center_max + ring_width/2 (φ_outer_max = φ_center_max + ring_width)."""
+    return p.ring_center_radius_max + p.ring_width / 2.0
 
 
 def ring_annular_gap_radial_cm(p: Params) -> float | None:
@@ -857,6 +866,23 @@ def content_radius_board_drill_extent_cm(p: Params) -> float:
     if p.board_slot_size_cm <= 0:
         return 0.0
     return board_slot_max_clearance_radius_cm(p)
+
+
+def fiducial_centers_cm(p: Params) -> list[tuple[float, float]]:
+    """
+    Four fiducial centers at (±0.5×electrode_outer_diameter, ±0.5×electrode_outer_diameter)
+    — corners of the electrode span square in cm, origin at mat center.
+    """
+    s = 0.5 * p.electrode_outer_diameter
+    return [(-s, -s), (-s, s), (s, s), (s, -s)]
+
+
+def content_radius_fiducials_cm(p: Params) -> float:
+    """Radius from origin to outer edge of the farthest 1 mm fiducial circle."""
+    if p.electrode_outer_diameter < 1e-12:
+        return FIDUCIAL_RADIUS_CM
+    s = 0.5 * p.electrode_outer_diameter
+    return math.hypot(s, s) + FIDUCIAL_RADIUS_CM
 
 
 def content_radius_unified_cm(p: Params) -> float:

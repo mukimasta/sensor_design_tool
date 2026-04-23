@@ -18,6 +18,7 @@ from .geometry import (
     BOARD_SLOT_RADIAL_SCALE,
     BOARD_SLOT_TANGENT_SCALE,
     annular_sector_polygons_cm,
+    content_radius_fiducials_cm,
     content_radius_unified_cm,
     electrode_inter_sector_gap_outer_arc_polyline_cm,
     electrode_sector_outer_arc_polyline_cm,
@@ -26,6 +27,8 @@ from .geometry import (
     inter_sector_gap_outer_arc_length_cm,
     board_slot_world_polylines_cm,
     fabric_ring_tab_gaps_at_0_180_cm,
+    fiducial_centers_cm,
+    FIDUCIAL_RADIUS_CM,
     iter_electrode_slices,
     ring_annular_gap_radial_cm,
     ring_center_radii,
@@ -34,6 +37,7 @@ from .geometry import (
     ring_outer_hole_lead_points_cm,
     strip_footprint_polygon_cm,
     strip_long_edge_cut_segments,
+    largest_ring_outer_radius_cm,
 )
 from .params import (
     FIELD_SPEC,
@@ -52,12 +56,18 @@ from .state import (
     save_params,
 )
 from .pdf_export import export_cut_pdfs
-from .svg_export import build_svg_board, build_svg_fabric_rings, build_svg_fabric_slices
+from .svg_export import (
+    build_svg_board,
+    build_svg_fabric_rings,
+    build_svg_fabric_slices,
+    build_svg_ring_max_envelope,
+)
 
 LAYER_NAMES = (
     "fabric_rings",
     "fabric_slices",
     "board",
+    "ring_max_envelope",
     "all_layers",
 )
 
@@ -342,6 +352,66 @@ def _preview_board_ref_overlays(
         u0, v0 = _cm_to_canvas(0.0, -r_board, cx, cy, scale)
         u1, v1 = _cm_to_canvas(0.0, r_board, cx, cy, scale)
         canvas.create_line(u0, v0, u1, v1, fill=PREVIEW_BOARD_REF_STROKE, width=w, dash=dblue)
+
+
+def _preview_fabric_slices_cut_strokes(
+    canvas: tk.Canvas,
+    cx: float,
+    cy: float,
+    p: Params,
+    scale: float,
+    stroke: str,
+) -> None:
+    """Same cut lines as fabric_slices.svg: outer arcs, gap arcs, strip long edges, fabric square (stroke only)."""
+    tab_cm = outer_arc_tab_width_cm(p)
+    for sector_i, (_r0, r1, cdeg, span) in enumerate(iter_electrode_slices(p)):
+        arc_pts = electrode_sector_outer_arc_polyline_cm(sector_i, p, tab_cm)
+        flat: list[float] = []
+        for x, y in arc_pts:
+            px, py = _cm_to_canvas(x, y, cx, cy, scale)
+            flat.extend([px, py])
+        if len(flat) >= 4:
+            canvas.create_line(*flat, fill=stroke, width=1)
+    for gap_lo in range(p.sector_count):
+        gap_pts = electrode_inter_sector_gap_outer_arc_polyline_cm(gap_lo, p)
+        gflat: list[float] = []
+        for x, y in gap_pts:
+            px, py = _cm_to_canvas(x, y, cx, cy, scale)
+            gflat.extend([px, py])
+        if len(gflat) >= 4:
+            canvas.create_line(*gflat, fill=stroke, width=1)
+    for i in range(p.sector_count):
+        for (x0, y0), (x1, y1) in strip_long_edge_cut_segments(i, p):
+            ax, ay = _cm_to_canvas(x0, y0, cx, cy, scale)
+            bx, by = _cm_to_canvas(x1, y1, cx, cy, scale)
+            canvas.create_line(ax, ay, bx, by, fill=stroke, width=1)
+    hs = fabric_slices_square_half_side_cm(p)
+    canvas.create_rectangle(
+        cx - hs * scale,
+        cy - hs * scale,
+        cx + hs * scale,
+        cy + hs * scale,
+        outline=stroke,
+        width=1,
+    )
+
+
+def _preview_fiducials(
+    canvas: tk.Canvas, cx: float, cy: float, p: Params, scale: float
+) -> None:
+    """1 mm diameter circles at electrode-corner locations; blue stroke (matches SVG fiducials)."""
+    r_px = FIDUCIAL_RADIUS_CM * scale
+    for x, y in fiducial_centers_cm(p):
+        px, py = _cm_to_canvas(x, y, cx, cy, scale)
+        canvas.create_oval(
+            px - r_px,
+            py - r_px,
+            px + r_px,
+            py + r_px,
+            fill="",
+            outline=PREVIEW_BOARD_REF_STROKE,
+            width=1,
+        )
 
 
 def _preview_ring_fills(canvas: tk.Canvas, cx: float, cy: float, p: Params, scale: float) -> None:
@@ -660,9 +730,35 @@ def draw_preview(
     canvas.create_line(0, cy, w, cy, fill="#f0f0f0")
     canvas.create_line(cx, 0, cx, h, fill="#f0f0f0")
 
-    half = content_radius_unified_cm(p) + PREVIEW_MARGIN_CM
+    base_r = content_radius_unified_cm(p)
+    if layer in ("board", "all_layers"):
+        half = max(base_r, content_radius_fiducials_cm(p)) + PREVIEW_MARGIN_CM
+    else:
+        half = base_r + PREVIEW_MARGIN_CM
     r_fit = min(cx, cy)
     scale = r_fit * PREVIEW_FIT / half
+
+    if layer == "ring_max_envelope":
+        r_cm = largest_ring_outer_radius_cm(p)
+        r_px = r_cm * scale
+        canvas.create_oval(
+            cx - r_px,
+            cy - r_px,
+            cx + r_px,
+            cy + r_px,
+            fill="",
+            outline=PREVIEW_STROKE,
+            width=1,
+        )
+        _preview_legend(
+            canvas,
+            [
+                "ring_max_envelope",
+                f"φ = ring_center_diameter_max + ring_width = {p.ring_center_diameter_max + p.ring_width:.3g} cm",
+                f"R = {r_cm:.3g} cm",
+            ],
+        )
+        return
 
     if layer == "board":
         ovl = board_overlay or BoardOverlayFlags(
@@ -684,6 +780,10 @@ def draw_preview(
                 fill="#737373",
                 justify=tk.CENTER,
             )
+        _preview_fabric_slices_cut_strokes(
+            canvas, cx, cy, p, scale, PREVIEW_BOARD_REF_STROKE
+        )
+        _preview_fiducials(canvas, cx, cy, p, scale)
         _preview_dims_board(canvas, cx, cy, scale, p, half)
         return
 
@@ -720,37 +820,7 @@ def draw_preview(
         _preview_ring_fills(canvas, cx, cy, p, scale)
 
     if layer in ("fabric_slices", "all_layers"):
-        tab_cm = outer_arc_tab_width_cm(p)
-        for sector_i, (_r0, r1, cdeg, span) in enumerate(iter_electrode_slices(p)):
-            arc_pts = electrode_sector_outer_arc_polyline_cm(sector_i, p, tab_cm)
-            flat: list[float] = []
-            for x, y in arc_pts:
-                px, py = _cm_to_canvas(x, y, cx, cy, scale)
-                flat.extend([px, py])
-            if len(flat) >= 4:
-                canvas.create_line(*flat, fill=PREVIEW_STROKE, width=1)
-        for gap_lo in range(p.sector_count):
-            gap_pts = electrode_inter_sector_gap_outer_arc_polyline_cm(gap_lo, p)
-            gflat: list[float] = []
-            for x, y in gap_pts:
-                px, py = _cm_to_canvas(x, y, cx, cy, scale)
-                gflat.extend([px, py])
-            if len(gflat) >= 4:
-                canvas.create_line(*gflat, fill=PREVIEW_STROKE, width=1)
-        for i in range(p.sector_count):
-            for (x0, y0), (x1, y1) in strip_long_edge_cut_segments(i, p):
-                ax, ay = _cm_to_canvas(x0, y0, cx, cy, scale)
-                bx, by = _cm_to_canvas(x1, y1, cx, cy, scale)
-                canvas.create_line(ax, ay, bx, by, fill=PREVIEW_STROKE, width=1)
-        hs = fabric_slices_square_half_side_cm(p)
-        canvas.create_rectangle(
-            cx - hs * scale,
-            cy - hs * scale,
-            cx + hs * scale,
-            cy + hs * scale,
-            outline=PREVIEW_STROKE,
-            width=1,
-        )
+        _preview_fabric_slices_cut_strokes(canvas, cx, cy, p, scale, PREVIEW_STROKE)
 
     if layer in ("fabric_rings", "all_layers"):
         tab_sym = outer_arc_tab_width_cm(p)
@@ -783,6 +853,9 @@ def draw_preview(
                     canvas.create_line(*f_lead, fill=PREVIEW_STROKE, width=1)
         if layer == "all_layers":
             _preview_board_slot_outlines(canvas, cx, cy, p, scale)
+
+    if layer == "all_layers":
+        _preview_fiducials(canvas, cx, cy, p, scale)
 
     if layer == "fabric_rings":
         _preview_dims_fabric_rings(canvas, cx, cy, scale, p, half)
@@ -1066,10 +1139,12 @@ class FabricPatternApp(ttk.Frame):
         for name in LAYER_NAMES:
             draw_preview(self._canvases[name], p, name, board_overlay=bflags)
         self._status_var.set(
-            "Cut outlines: red stroke only, 1 cm margin, 1 SVG unit = 1 cm. "
-            "Board tab: reference guides (checkboxes) are extra blue lines, preview only; slots stay red. "
-            "Other tabs: light-blue pizza fill not exported; blue dimension text/lines are preview-only. "
-            "Export all → Downloads: 6 files to ~/Downloads (overwrites same names)."
+            "Cut outlines: red stroke only; board SVG/PDF embeds the same fabric_slices group as fabric_slices.svg "
+            "(blue stroke) plus corner fiducials. Fiducials on all_layers preview only. "
+            "1 cm margin, 1 SVG unit = 1 cm. Board tab: reference guides (checkboxes) "
+            "are extra blue lines, preview only; slots stay red. Other tabs: light-blue pizza fill not exported; "
+            "blue dimension text/lines are preview-only. Export all → Downloads: 8 files to ~/Downloads "
+            "(overwrites same names)."
         )
 
     def _on_save(self) -> None:
@@ -1086,6 +1161,7 @@ class FabricPatternApp(ttk.Frame):
             "fabric_rings.svg": build_svg_fabric_rings(p),
             "fabric_slices.svg": build_svg_fabric_slices(p),
             "board.svg": build_svg_board(p),
+            "ring_max_envelope.svg": build_svg_ring_max_envelope(p),
         }
         try:
             for name, svg in files.items():
@@ -1093,7 +1169,10 @@ class FabricPatternApp(ttk.Frame):
         except OSError as e:
             messagebox.showerror("Save failed", str(e))
             return
-        messagebox.showinfo("Saved", f"Wrote {len(files)} SVG files (rings, slices, board) to:\n{folder.resolve()}")
+        messagebox.showinfo(
+            "Saved",
+            f"Wrote {len(files)} SVG files (rings, slices, board, ring_max_envelope) to:\n{folder.resolve()}",
+        )
 
     def _on_export_pdf(self) -> None:
         p = self._try_params()
@@ -1111,7 +1190,7 @@ class FabricPatternApp(ttk.Frame):
             return
         messagebox.showinfo(
             "Exported",
-            f"Wrote fabric_rings.pdf, fabric_slices.pdf, and board.pdf to:\n{folder.resolve()}",
+            f"Wrote fabric_rings.pdf, fabric_slices.pdf, board.pdf, and ring_max_envelope.pdf to:\n{folder.resolve()}",
         )
 
     def _on_export_all_downloads(self) -> None:
@@ -1125,6 +1204,7 @@ class FabricPatternApp(ttk.Frame):
             "fabric_rings.svg": build_svg_fabric_rings(p),
             "fabric_slices.svg": build_svg_fabric_slices(p),
             "board.svg": build_svg_board(p),
+            "ring_max_envelope.svg": build_svg_ring_max_envelope(p),
         }
         try:
             for name, svg in svgs.items():
@@ -1133,11 +1213,10 @@ class FabricPatternApp(ttk.Frame):
         except Exception as e:
             messagebox.showerror("Export failed", str(e))
             return
-        self._status_var.set(f"Exported 6 files to {folder.resolve()}")
+        self._status_var.set(f"Exported 8 files to {folder.resolve()}")
         messagebox.showinfo(
             "Exported",
-            f"Wrote 6 files (fabric_rings.svg, fabric_slices.svg, board.svg, "
-            f"fabric_rings.pdf, fabric_slices.pdf, board.pdf) to:\n{folder.resolve()}",
+            f"Wrote 8 files (4 SVG + 4 PDF, including ring_max_envelope) to:\n{folder.resolve()}",
         )
 
 

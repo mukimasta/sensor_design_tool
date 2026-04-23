@@ -9,7 +9,12 @@ from reportlab.graphics import renderPDF
 from reportlab.pdfgen import canvas as pdf_canvas
 
 from .params import Params
-from .svg_export import build_svg_board, build_svg_fabric_rings, build_svg_fabric_slices
+from .svg_export import (
+    build_svg_board,
+    build_svg_fabric_rings,
+    build_svg_fabric_slices,
+    build_svg_ring_max_envelope,
+)
 
 
 def _svg_string_to_single_page_pdf(svg_str: str, path: Path) -> None:
@@ -26,12 +31,13 @@ def _svg_string_to_single_page_pdf(svg_str: str, path: Path) -> None:
 
 def export_cut_pdfs(p: Params, folder: Path) -> None:
     """
-    Write fabric_rings.pdf, fabric_slices.pdf, and board.pdf into ``folder``.
+    Write fabric_rings.pdf, fabric_slices.pdf, board.pdf, and ring_max_envelope.pdf into ``folder``.
     """
     files = {
         "fabric_rings.pdf": build_svg_fabric_rings(p),
         "fabric_slices.pdf": build_svg_fabric_slices(p),
         "board.pdf": build_svg_board(p),
+        "ring_max_envelope.pdf": build_svg_ring_max_envelope(p),
     }
     for name, svg_str in files.items():
         _svg_string_to_single_page_pdf(svg_str, folder / name)

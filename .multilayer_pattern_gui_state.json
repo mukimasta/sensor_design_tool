@@ -1,16 +1,16 @@
 {
-  "ring_count": 8,
-  "ring_center_diameter_min": 6.0,
-  "ring_center_diameter_max": 56.0,
-  "ring_width": 2.0,
-  "sector_count": 16,
-  "electrode_outer_diameter": 62.0,
+  "ring_count": 3,
+  "ring_center_diameter_min": 4.0,
+  "ring_center_diameter_max": 10.0,
+  "ring_width": 1.0,
+  "sector_count": 8,
+  "electrode_outer_diameter": 12.0,
   "strip_width": 1.0,
-  "slice_square_side_extra_cm": 4.0,
+  "slice_square_side_extra_cm": 1.0,
   "outer_arc_tab_level": 1,
   "strip_inner_tab_level": 2,
   "ring_tab_on_outer": true,
   "ring_tab_on_inner": true,
-  "board_outer_diameter": 60.0,
-  "board_slot_size_cm": 1.2
+  "board_outer_diameter": 13.0,
+  "board_slot_size_cm": 0.6
 }
