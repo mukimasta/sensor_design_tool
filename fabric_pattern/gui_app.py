@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
@@ -70,6 +71,8 @@ REDRAW_MS = 100
 SIDEBAR_MIN = 340
 
 PREVIEW_STROKE = "#ff0000"
+# Board tab: reference geometry only (not exported); slots/cuts stay PREVIEW_STROKE red.
+PREVIEW_BOARD_REF_STROKE = "#2563eb"
 PREVIEW_BG = "#ffffff"
 PREVIEW_FILL_PIZZA = "#dbeafe"
 PREVIEW_FILL_RING = "#dcfce7"
@@ -100,6 +103,53 @@ _ALL_LAYERS_RING_FRAC = {
 }
 _DEFAULT_SLICE_FRAC = {"phi_electrode": -0.46, "strip_x_off": 0.22}
 _ALL_LAYERS_SLICE_FRAC = {"phi_electrode": -0.56, "strip_x_off": 0.16}
+
+BOARD_OVERLAY_KEYS = (
+    "board_outer",
+    "fabric_square",
+    "center_cross",
+    "ring_outer",
+    "ring_inner",
+    "ring_centers",
+)
+BOARD_OVERLAY_DEFAULTS: dict[str, bool] = {
+    "board_outer": True,
+    "fabric_square": True,
+    "center_cross": True,
+    "ring_outer": True,
+    "ring_inner": False,
+    "ring_centers": False,
+}
+BOARD_OVERLAY_LABELS: dict[str, str] = {
+    "board_outer": "Board outer circle (φ board)",
+    "fabric_square": "Fabric slice square",
+    "center_cross": "Center cross",
+    "ring_outer": "Ring outer circles",
+    "ring_inner": "Ring inner circles",
+    "ring_centers": "Ring center circles",
+}
+
+
+@dataclass(frozen=True)
+class BoardOverlayFlags:
+    board_outer: bool
+    fabric_square: bool
+    center_cross: bool
+    ring_outer: bool
+    ring_inner: bool
+    ring_centers: bool
+
+    def any_on(self) -> bool:
+        return any(
+            (
+                self.board_outer,
+                self.fabric_square,
+                self.center_cross,
+                self.ring_outer,
+                self.ring_inner,
+                self.ring_centers,
+            )
+        )
 
 
 def _cm_to_canvas(x: float, y: float, cx: float, cy: float, s: float) -> tuple[float, float]:
@@ -227,6 +277,71 @@ def _preview_board_slot_outlines(canvas: tk.Canvas, cx: float, cy: float, p: Par
             flat.append(flat[0])
             flat.append(flat[1])
         canvas.create_line(*flat, fill=PREVIEW_STROKE, width=1)
+
+
+def _preview_board_ref_overlays(
+    canvas: tk.Canvas,
+    cx: float,
+    cy: float,
+    p: Params,
+    scale: float,
+    flags: BoardOverlayFlags,
+) -> None:
+    """Preview-only: alignment guides in blue. Does not change exports."""
+    if not flags.any_on():
+        return
+    w = 1
+    dblue = (4, 3)
+
+    def circle(r_cm: float, *, dash: tuple[int, int] | None = None) -> None:
+        if r_cm < 1e-12:
+            return
+        rp = r_cm * scale
+        kwargs: dict = {
+            "fill": "",
+            "outline": PREVIEW_BOARD_REF_STROKE,
+            "width": w,
+        }
+        if dash is not None:
+            kwargs["dash"] = dash
+        canvas.create_oval(cx - rp, cy - rp, cx + rp, cy + rp, **kwargs)
+
+    r_board = p.board_outer_radius
+    w_ring = p.ring_width
+
+    if flags.board_outer:
+        circle(r_board)
+
+    for rc in ring_center_radii(p):
+        r_in = max(0.0, rc - w_ring / 2.0)
+        r_out = rc + w_ring / 2.0
+        if flags.ring_inner and r_in > 1e-9:
+            circle(r_in, dash=dblue)
+        if flags.ring_centers:
+            circle(rc, dash=dblue)
+        if flags.ring_outer:
+            circle(r_out)
+
+    if flags.fabric_square:
+        hs = fabric_slices_square_half_side_cm(p)
+        if hs > 1e-12:
+            canvas.create_rectangle(
+                cx - hs * scale,
+                cy - hs * scale,
+                cx + hs * scale,
+                cy + hs * scale,
+                outline=PREVIEW_BOARD_REF_STROKE,
+                width=w,
+                dash=dblue,
+            )
+
+    if flags.center_cross and r_board > 1e-12:
+        x0, y0 = _cm_to_canvas(-r_board, 0.0, cx, cy, scale)
+        x1, y1 = _cm_to_canvas(r_board, 0.0, cx, cy, scale)
+        canvas.create_line(x0, y0, x1, y1, fill=PREVIEW_BOARD_REF_STROKE, width=w, dash=dblue)
+        u0, v0 = _cm_to_canvas(0.0, -r_board, cx, cy, scale)
+        u1, v1 = _cm_to_canvas(0.0, r_board, cx, cy, scale)
+        canvas.create_line(u0, v0, u1, v1, fill=PREVIEW_BOARD_REF_STROKE, width=w, dash=dblue)
 
 
 def _preview_ring_fills(canvas: tk.Canvas, cx: float, cy: float, p: Params, scale: float) -> None:
@@ -531,7 +646,13 @@ def _preview_dims_all_layers(canvas: tk.Canvas, cx: float, cy: float, scale: flo
     _preview_legend(canvas, lines)
 
 
-def draw_preview(canvas: tk.Canvas, p: Params, layer: str) -> None:
+def draw_preview(
+    canvas: tk.Canvas,
+    p: Params,
+    layer: str,
+    *,
+    board_overlay: BoardOverlayFlags | None = None,
+) -> None:
     """All tabs share one cm→px scale; scale fits unified extent to the current canvas (adaptive)."""
     cx, cy, w, h = _preview_canvas_dims(canvas)
     canvas.delete("all")
@@ -544,16 +665,25 @@ def draw_preview(canvas: tk.Canvas, p: Params, layer: str) -> None:
     scale = r_fit * PREVIEW_FIT / half
 
     if layer == "board":
-        if p.board_slot_size_cm <= 0:
+        ovl = board_overlay or BoardOverlayFlags(
+            board_outer=False,
+            fabric_square=False,
+            center_cross=False,
+            ring_outer=False,
+            ring_inner=False,
+            ring_centers=False,
+        )
+        _preview_board_ref_overlays(canvas, cx, cy, p, scale, ovl)
+        if p.board_slot_size_cm > 0:
+            _preview_board_slot_outlines(canvas, cx, cy, p, scale)
+        elif not ovl.any_on():
             canvas.create_text(
                 cx,
                 cy,
-                text="Board layer: no outer outline.\nSet board_slot_size_cm > 0 for ring slots.",
+                text="Board layer: no slot outlines.\nSet board_slot_size_cm > 0 for ring slots,\nor enable blue reference items below.",
                 fill="#737373",
                 justify=tk.CENTER,
             )
-        else:
-            _preview_board_slot_outlines(canvas, cx, cy, p, scale)
         _preview_dims_board(canvas, cx, cy, scale, p, half)
         return
 
@@ -768,6 +898,21 @@ class FabricPatternApp(ttk.Frame):
         _strip_tab_scale.pack(fill=tk.X)
         _sync_strip_tab_scale()
 
+        board_ov_frame = ttk.LabelFrame(
+            sidebar, text="Board tab — reference (blue, preview only)", padding=(6, 4, 6, 6)
+        )
+        board_ov_frame.pack(fill=tk.X, pady=(6, 0))
+        self._board_ov_vars: dict[str, tk.BooleanVar] = {}
+        for key in BOARD_OVERLAY_KEYS:
+            bv = tk.BooleanVar(value=BOARD_OVERLAY_DEFAULTS[key])
+            self._board_ov_vars[key] = bv
+            ttk.Checkbutton(
+                board_ov_frame,
+                text=BOARD_OVERLAY_LABELS[key],
+                variable=bv,
+                command=self._schedule_redraw,
+            ).pack(anchor=tk.W, pady=1)
+
         ttk.Label(
             sidebar,
             textvariable=self._status_var,
@@ -890,6 +1035,16 @@ class FabricPatternApp(ttk.Frame):
             return None
         return p
 
+    def _board_overlay_flags(self) -> BoardOverlayFlags:
+        return BoardOverlayFlags(
+            board_outer=self._board_ov_vars["board_outer"].get(),
+            fabric_square=self._board_ov_vars["fabric_square"].get(),
+            center_cross=self._board_ov_vars["center_cross"].get(),
+            ring_outer=self._board_ov_vars["ring_outer"].get(),
+            ring_inner=self._board_ov_vars["ring_inner"].get(),
+            ring_centers=self._board_ov_vars["ring_centers"].get(),
+        )
+
     def _do_redraw(self) -> None:
         self._after_id = None
         p = self._try_params()
@@ -907,11 +1062,13 @@ class FabricPatternApp(ttk.Frame):
             self._status_var.set("Invalid or incomplete input.")
             return
 
+        bflags = self._board_overlay_flags()
         for name in LAYER_NAMES:
-            draw_preview(self._canvases[name], p, name)
+            draw_preview(self._canvases[name], p, name, board_overlay=bflags)
         self._status_var.set(
             "Cut outlines: red stroke only, 1 cm margin, 1 SVG unit = 1 cm. "
-            "Preview: fit-to-window; light-blue pizza fill not exported; blue dimension text/lines are preview-only. "
+            "Board tab: reference guides (checkboxes) are extra blue lines, preview only; slots stay red. "
+            "Other tabs: light-blue pizza fill not exported; blue dimension text/lines are preview-only. "
             "Export all → Downloads: 6 files to ~/Downloads (overwrites same names)."
         )
 

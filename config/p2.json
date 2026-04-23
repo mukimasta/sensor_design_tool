@@ -8,7 +8,7 @@
   "strip_width": 1.0,
   "slice_square_side_extra_cm": 4.0,
   "outer_arc_tab_level": 1,
-  "strip_inner_tab_level": 3,
+  "strip_inner_tab_level": 2,
   "ring_tab_on_outer": true,
   "ring_tab_on_inner": true,
   "board_outer_diameter": 60.0,
