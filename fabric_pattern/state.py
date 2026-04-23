@@ -38,6 +38,9 @@ def params_from_saved_dict(raw: dict[str, Any]) -> Params:
     kwargs["outer_arc_tab_level"] = max(
         0, min(OUTER_ARC_TAB_LEVEL_MAX, int(kwargs["outer_arc_tab_level"]))
     )
+    kwargs["strip_inner_tab_level"] = max(
+        0, min(OUTER_ARC_TAB_LEVEL_MAX, int(kwargs["strip_inner_tab_level"]))
+    )
     return Params(**kwargs)
 
 

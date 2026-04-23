@@ -26,11 +26,13 @@ class Params:
     strip_width: float = 0.5
     # fabric_slices: axis-aligned square cut; side = electrode_outer_diameter + this (cm).
     slice_square_side_extra_cm: float = 1.0
-    outer_arc_tab_level: int = 0  # 0–4: per-end tab = level × (electrode_outer_diameter / 200)
+    outer_arc_tab_level: int = 0  # 0–4: per-end tab on sector outer arc = level × (d/200) cm
+    strip_inner_tab_level: int = 0  # 0–4: strip long-edge inner (hub) tab = level × (d/200) cm linear; independent
     ring_tab_on_outer: bool = False  # ring cut: gaps on outer circle at 0° & 180° (uses outer_arc tab length)
     ring_tab_on_inner: bool = False  # same on inner circle
     board_outer_diameter: float = 40.0  # board layer viewBox / hole layout extent (cm); not exported as outline
-    board_drill_hole_diameter: float = 0.1  # cm (default 1 mm); 0 disables; positions match ring centers on board
+    # Board cutouts: one rounded-rect per ring, center on ring outer circle, 0°/180° alternation, long edge tangential; 0=off
+    board_slot_size_cm: float = 0.1  # cm; scales W_tan and W_rad with fixed aspect ratio
 
     @property
     def ring_center_radius_min(self) -> float:
@@ -55,8 +57,16 @@ OUTER_ARC_TAB_DIAMETER_DIVISOR = 200
 
 
 def outer_arc_tab_width_cm(p: Params) -> float:
-    """Per-end arc length along outer polyline to leave as tab (no cut in SVG path)."""
+    """Per-end tab size (cm): arc length on sector outer edge (no cut in SVG path for that length)."""
     lv = max(0, min(OUTER_ARC_TAB_LEVEL_MAX, int(p.outer_arc_tab_level)))
+    d = float(p.electrode_outer_diameter)
+    return lv * (d / float(OUTER_ARC_TAB_DIAMETER_DIVISOR))
+
+
+# Same level scale and d/200 formula as outer_arc_tab; used only for strip long-edge inner trim.
+def strip_inner_tab_width_cm(p: Params) -> float:
+    """Linear (cm) along each strip long edge from the hub: uncut at the inner (tip) end."""
+    lv = max(0, min(OUTER_ARC_TAB_LEVEL_MAX, int(p.strip_inner_tab_level)))
     d = float(p.electrode_outer_diameter)
     return lv * (d / float(OUTER_ARC_TAB_DIAMETER_DIVISOR))
 
@@ -78,15 +88,20 @@ FIELD_ROWS: tuple[tuple[str, str, str], ...] = (
     ("strip_width", "strip_width [cm]", "float"),
     (
         "outer_arc_tab_level",
-        "outer_arc_tab_level [0–4, per end: level × diameter/200 on sector outer arc]",
+        "outer_arc_tab_level [0–4, per end: level × d/200 on sector outer arc (cm arc length)]",
+        "int",
+    ),
+    (
+        "strip_inner_tab_level",
+        "strip_inner_tab_level [0–4, hub long edge: level × d/200 linear (cm), independent of outer arc tab]",
         "int",
     ),
     ("ring_tab_on_outer", "ring_tab_on_outer [cut gaps on ring outer circle at 0° & 180°]", "bool"),
     ("ring_tab_on_inner", "ring_tab_on_inner [cut gaps on ring inner circle at 0° & 180°]", "bool"),
     ("board_outer_diameter", "board_outer_diameter [cm, viewBox extent for board layer; no outer outline export]", "float"),
     (
-        "board_drill_hole_diameter",
-        "board_drill_hole_diameter [cm, 0=off; default 0.1=1mm; board holes at ring-center radii, 0°/90°/…]",
+        "board_slot_size_cm",
+        "board_slot_size_cm [cm, 0=off; tangential+radial slot per ring, ring outer, 0°/180° alt; 1 size scales W]",
         "float",
     ),
 )
@@ -139,10 +154,8 @@ def validate(p: Params) -> str | None:
         return "sector_count must be at least 1."
     if p.ring_width <= 0:
         return "ring_width must be positive."
-    if p.board_drill_hole_diameter < 0:
-        return "board_drill_hole_diameter must be >= 0."
-    if p.board_drill_hole_diameter > p.ring_width:
-        return "board_drill_hole_diameter must be <= ring_width (hole fits ring annulus at those radii)."
+    if p.board_slot_size_cm < 0:
+        return "board_slot_size_cm must be >= 0."
     if p.strip_width <= 0:
         return "strip_width must be positive."
     if p.ring_center_diameter_max < p.ring_center_diameter_min:
@@ -157,15 +170,13 @@ def validate(p: Params) -> str | None:
         return "Need ring_center_diameter_min > ring_width (inner ring outline inside the mat)."
     if p.outer_arc_tab_level < 0 or p.outer_arc_tab_level > OUTER_ARC_TAB_LEVEL_MAX:
         return f"outer_arc_tab_level must be 0–{OUTER_ARC_TAB_LEVEL_MAX}."
-    if p.board_drill_hole_diameter > 0:
-        from .geometry import ring_center_radii
+    if p.strip_inner_tab_level < 0 or p.strip_inner_tab_level > OUTER_ARC_TAB_LEVEL_MAX:
+        return f"strip_inner_tab_level must be 0–{OUTER_ARC_TAB_LEVEL_MAX}."
+    if p.board_slot_size_cm > 0:
+        from .geometry import board_slot_max_clearance_radius_cm
 
-        max_rc = max(ring_center_radii(p))
-        if max_rc + p.board_drill_hole_diameter / 2.0 > p.board_outer_radius + 1e-9:
-            return (
-                "board_outer_diameter too small: outermost drill hole extends past board radius "
-                "(holes sit at ring center radii)."
-            )
+        if board_slot_max_clearance_radius_cm(p) > p.board_outer_radius + 1e-7:
+            return "board_outer_diameter too small: a board slot (rounded rect) extends past board radius."
     return None
 
 
@@ -192,6 +203,11 @@ def raw_value_for_param(key: str, raw: dict) -> object | None:
             return float(raw["electrode_outer_radius"]) * 2.0
         if "radius_largest_ring" in raw and "extra_length_electrode" in raw:
             return 2.0 * (float(raw["radius_largest_ring"]) + float(raw["extra_length_electrode"]))
-    if key == "board_drill_hole_diameter" and "ring_drill_hole_diameter" in raw:
-        return raw["ring_drill_hole_diameter"]
+    if key == "board_slot_size_cm":
+        if "board_slot_size_cm" in raw:
+            return raw["board_slot_size_cm"]
+        if "board_drill_hole_diameter" in raw:
+            return raw["board_drill_hole_diameter"]
+        if "ring_drill_hole_diameter" in raw:
+            return raw["ring_drill_hole_diameter"]
     return None

@@ -14,6 +14,8 @@ except ImportError as e:
     sys.exit(1)
 
 from .geometry import (
+    BOARD_SLOT_RADIAL_SCALE,
+    BOARD_SLOT_TANGENT_SCALE,
     annular_sector_polygons_cm,
     content_radius_unified_cm,
     electrode_inter_sector_gap_outer_arc_polyline_cm,
@@ -21,20 +23,23 @@ from .geometry import (
     fabric_slices_square_half_side_cm,
     fabric_slices_square_side_cm,
     inter_sector_gap_outer_arc_length_cm,
-    iter_board_drill_hole_centers_cm,
+    board_slot_world_polylines_cm,
+    fabric_ring_tab_gaps_at_0_180_cm,
     iter_electrode_slices,
     ring_annular_gap_radial_cm,
     ring_center_radii,
     ring_center_spacing_cm,
-    ring_circle_cut_polylines_cm,
+    ring_circle_cut_polylines_two_gaps_cm,
+    ring_outer_hole_lead_points_cm,
     strip_footprint_polygon_cm,
-    strip_long_edge_segments,
+    strip_long_edge_cut_segments,
 )
 from .params import (
     FIELD_SPEC,
     OUTER_ARC_TAB_LEVEL_MAX,
     Params,
     outer_arc_tab_width_cm,
+    strip_inner_tab_width_cm,
     params_from_strings,
     validate,
 )
@@ -191,11 +196,12 @@ def _preview_ring_boundary_stroke(
     r_cm: float,
     scale: float,
     *,
-    tab_cm: float,
+    gap_0: float,
+    gap_180: float,
     use_tab: bool,
 ) -> None:
-    if use_tab and tab_cm > 0:
-        for ch in ring_circle_cut_polylines_cm(r_cm, tab_cm):
+    if use_tab and (gap_0 > 1e-12 or gap_180 > 1e-12):
+        for ch in ring_circle_cut_polylines_two_gaps_cm(r_cm, gap_0, gap_180):
             flat: list[float] = []
             for x, y in ch:
                 px, py = _cm_to_canvas(x, y, cx, cy, scale)
@@ -207,13 +213,20 @@ def _preview_ring_boundary_stroke(
         canvas.create_oval(cx - r_px, cy - r_px, cx + r_px, cy + r_px, outline=PREVIEW_STROKE, width=1)
 
 
-def _preview_board_drill_holes(canvas: tk.Canvas, cx: float, cy: float, p: Params, scale: float) -> None:
-    if p.board_drill_hole_diameter <= 0:
+def _preview_board_slot_outlines(canvas: tk.Canvas, cx: float, cy: float, p: Params, scale: float) -> None:
+    if p.board_slot_size_cm <= 0:
         return
-    r_px = (p.board_drill_hole_diameter / 2.0) * scale
-    for x, y in iter_board_drill_hole_centers_cm(p):
-        px, py = _cm_to_canvas(x, y, cx, cy, scale)
-        canvas.create_oval(px - r_px, py - r_px, px + r_px, py + r_px, outline=PREVIEW_STROKE, width=1)
+    for pts in board_slot_world_polylines_cm(p):
+        if len(pts) < 2:
+            continue
+        flat: list[float] = []
+        for x, y in pts:
+            px, py = _cm_to_canvas(x, y, cx, cy, scale)
+            flat.extend([px, py])
+        if len(flat) >= 4:
+            flat.append(flat[0])
+            flat.append(flat[1])
+        canvas.create_line(*flat, fill=PREVIEW_STROKE, width=1)
 
 
 def _preview_ring_fills(canvas: tk.Canvas, cx: float, cy: float, p: Params, scale: float) -> None:
@@ -335,10 +348,15 @@ def _preview_dims_fabric_rings(
             )
 
     if include_legend:
+        slot_note = (
+            f"  |  outer: 0.8×slot + tail gap {tab:.3g}  |  inner: symmetric {tab:.3g}"
+            if p.board_slot_size_cm > 0
+            else ""
+        )
         leg = [
             f"ring_count = {p.ring_count}",
             f"ring_center diameter: {p.ring_center_diameter_min:.3g}–{p.ring_center_diameter_max:.3g} cm",
-            f"outer_arc_tab arc: {tab:.3g} cm (level {p.outer_arc_tab_level})",
+            f"outer_arc_tab: {tab:.3g} cm/end (level {p.outer_arc_tab_level}){slot_note}",
         ]
         if spacing is not None and gap_min is not None:
             leg.append(f"center spacing {spacing:.3g} cm  |  min gap {gap_min:.3g} cm")
@@ -361,7 +379,8 @@ def _preview_dims_fabric_slices(
     sw = p.strip_width
     n = p.sector_count
     ang = 360.0 / n
-    tab = outer_arc_tab_width_cm(p)
+    otab = outer_arc_tab_width_cm(p)
+    sit = strip_inner_tab_width_cm(p)
     gap_len = inter_sector_gap_outer_arc_length_cm(p)
     x_off = sf["strip_x_off"] * half_cm
 
@@ -409,7 +428,8 @@ def _preview_dims_fabric_slices(
             [
                 f"square side = {sq:.3g} cm (φ electrode + {p.slice_square_side_extra_cm:.3g})",
                 f"sector_count = {n}  →  {ang:.3g}°/sector",
-                f"outer_arc_tab: {tab:.3g} cm/end (level {p.outer_arc_tab_level})",
+                f"outer_arc_tab: {otab:.3g} cm/end (L{p.outer_arc_tab_level})  |  "
+                f"strip_inner: {sit:.3g} cm/edge (L{p.strip_inner_tab_level})",
                 f"inter-sector gap @ outer: {gap_len:.3g} cm",
             ],
         )
@@ -427,32 +447,36 @@ def _preview_dims_board(
     frac_y_radial: float = -0.5,
 ) -> None:
     lines = [f"board_outer_diameter = {p.board_outer_diameter:.3g} cm"]
-    if p.board_drill_hole_diameter <= 0:
-        lines.append("board_drill_hole_diameter = 0 (no holes)")
+    if p.board_slot_size_cm <= 0:
+        lines.append("board_slot_size_cm = 0 (no board slots)")
         if include_legend:
             _preview_legend(canvas, lines)
         return
 
-    lines.append(f"board_drill_hole_diameter = {p.board_drill_hole_diameter:.3g} cm")
+    w = p.ring_width
+    rc0 = ring_center_radii(p)[0]
+    r_slot0 = rc0 + w * 0.5
+    lines.append(
+        f"board_slot_size_cm = {p.board_slot_size_cm:.3g} (tan : rad = {BOARD_SLOT_TANGENT_SCALE} : {BOARD_SLOT_RADIAL_SCALE} from size)"
+    )
     if include_legend:
         _preview_legend(canvas, lines)
 
-    r0 = ring_center_radii(p)[0]
     _preview_dim_horizontal_cm(
         canvas,
         cx,
         cy,
         scale,
         0.0,
-        r0,
+        r_slot0,
         frac_y_radial * half_cm,
-        f"R to inner holes = {r0:.3g} cm",
+        f"R inner slot center = {r_slot0:.3g} cm (on ring outer circle)",
     )
-    hx, hy = _cm_to_canvas(r0, 0.0, cx, cy, scale)
+    hx, hy = _cm_to_canvas(r_slot0, 0.0, cx, cy, scale)
     canvas.create_text(
         hx,
         hy - 16.0,
-        text=f"φ hole {p.board_drill_hole_diameter:.3g} cm",
+        text=f"slot size {p.board_slot_size_cm:.3g} cm",
         fill=DIM_COLOR,
         font=DIM_FONT,
         anchor=tk.S,
@@ -477,12 +501,13 @@ def _preview_dims_all_layers(canvas: tk.Canvas, cx: float, cy: float, scale: flo
     spacing = ring_center_spacing_cm(p)
     gap_m = ring_annular_gap_radial_cm(p)
     re = p.electrode_outer_radius
-    tab = outer_arc_tab_width_cm(p)
+    otab = outer_arc_tab_width_cm(p)
+    sit = strip_inner_tab_width_cm(p)
     gap_len = inter_sector_gap_outer_arc_length_cm(p)
     hole_line = (
-        f"board drill φ {p.board_drill_hole_diameter:.3g} cm"
-        if p.board_drill_hole_diameter > 0
-        else "board holes off"
+        f"board slots size {p.board_slot_size_cm:.3g} cm (0=off)"
+        if p.board_slot_size_cm > 0
+        else "board slots off"
     )
     inner_txt = f"{2.0 * r_in_inner:.3g} cm" if r_in_inner > 1e-12 else "n/a"
     lines = [
@@ -498,7 +523,8 @@ def _preview_dims_all_layers(canvas: tk.Canvas, cx: float, cy: float, scale: flo
         f"square side {fabric_slices_square_side_cm(p):.3g} cm (φ + {p.slice_square_side_extra_cm:.3g})  |  "
         f"electrode R {re:.3g} cm  |  strip {p.strip_width:.3g}  |  "
         f"{p.sector_count} × {360.0 / p.sector_count:.3g}°",
-        f"slice gap @ outer {gap_len:.3g} cm  |  outer_arc_tab {tab:.3g} cm (level {p.outer_arc_tab_level})",
+        f"slice gap @ outer {gap_len:.3g} cm  |  "
+        f"outer_arc_tab {otab:.3g} (L{p.outer_arc_tab_level})  strip_inner {sit:.3g} (L{p.strip_inner_tab_level})",
         "— Board —",
         f"board outer φ {p.board_outer_diameter:.3g} cm  |  {hole_line}",
     ]
@@ -518,16 +544,16 @@ def draw_preview(canvas: tk.Canvas, p: Params, layer: str) -> None:
     scale = r_fit * PREVIEW_FIT / half
 
     if layer == "board":
-        if p.board_drill_hole_diameter <= 0:
+        if p.board_slot_size_cm <= 0:
             canvas.create_text(
                 cx,
                 cy,
-                text="Board layer: no outer outline.\nSet board_drill_hole_diameter > 0 for holes.",
+                text="Board layer: no outer outline.\nSet board_slot_size_cm > 0 for ring slots.",
                 fill="#737373",
                 justify=tk.CENTER,
             )
         else:
-            _preview_board_drill_holes(canvas, cx, cy, p, scale)
+            _preview_board_slot_outlines(canvas, cx, cy, p, scale)
         _preview_dims_board(canvas, cx, cy, scale, p, half)
         return
 
@@ -582,7 +608,7 @@ def draw_preview(canvas: tk.Canvas, p: Params, layer: str) -> None:
             if len(gflat) >= 4:
                 canvas.create_line(*gflat, fill=PREVIEW_STROKE, width=1)
         for i in range(p.sector_count):
-            for (x0, y0), (x1, y1) in strip_long_edge_segments(i, p):
+            for (x0, y0), (x1, y1) in strip_long_edge_cut_segments(i, p):
                 ax, ay = _cm_to_canvas(x0, y0, cx, cy, scale)
                 bx, by = _cm_to_canvas(x1, y1, cx, cy, scale)
                 canvas.create_line(ax, ay, bx, by, fill=PREVIEW_STROKE, width=1)
@@ -597,19 +623,36 @@ def draw_preview(canvas: tk.Canvas, p: Params, layer: str) -> None:
         )
 
     if layer in ("fabric_rings", "all_layers"):
-        ring_tab_cm = outer_arc_tab_width_cm(p)
-        for rc in ring_center_radii(p):
+        tab_sym = outer_arc_tab_width_cm(p)
+        for ring_i, rc in enumerate(ring_center_radii(p)):
+            g0_out, g180_out = fabric_ring_tab_gaps_at_0_180_cm(p, ring_i)
             r_in = max(0.0, rc - p.ring_width / 2.0)
             r_out = rc + p.ring_width / 2.0
             if r_in > 0:
                 _preview_ring_boundary_stroke(
-                    canvas, cx, cy, r_in, scale, tab_cm=ring_tab_cm, use_tab=p.ring_tab_on_inner
+                    canvas, cx, cy, r_in, scale, gap_0=tab_sym, gap_180=tab_sym, use_tab=p.ring_tab_on_inner
                 )
             _preview_ring_boundary_stroke(
-                canvas, cx, cy, r_out, scale, tab_cm=ring_tab_cm, use_tab=p.ring_tab_on_outer
+                canvas,
+                cx,
+                cy,
+                r_out,
+                scale,
+                gap_0=g0_out,
+                gap_180=g180_out,
+                use_tab=p.ring_tab_on_outer,
             )
+            for lead_pl in ring_outer_hole_lead_points_cm(p, r_out, ring_i):
+                if len(lead_pl) < 2:
+                    continue
+                f_lead: list[float] = []
+                for x, y in lead_pl:
+                    qx, qy = _cm_to_canvas(x, y, cx, cy, scale)
+                    f_lead.extend([qx, qy])
+                if len(f_lead) >= 4:
+                    canvas.create_line(*f_lead, fill=PREVIEW_STROKE, width=1)
         if layer == "all_layers":
-            _preview_board_drill_holes(canvas, cx, cy, p, scale)
+            _preview_board_slot_outlines(canvas, cx, cy, p, scale)
 
     if layer == "fabric_rings":
         _preview_dims_fabric_rings(canvas, cx, cy, scale, p, half)
@@ -684,22 +727,46 @@ class FabricPatternApp(ttk.Frame):
             text="Outer arc tab (0–4 · per end: level × d/200)",
             font=("TkDefaultFont", 9),
         ).pack(anchor=tk.W)
-        _tab_scale = ttk.Scale(tab_bar, from_=0, to=4, orient=tk.HORIZONTAL, takefocus=0)
+        _outer_tab_scale = ttk.Scale(tab_bar, from_=0, to=4, orient=tk.HORIZONTAL, takefocus=0)
 
-        def _sync_tab_scale(_v: str = "") -> None:
+        def _sync_outer_tab_scale(_v: str = "") -> None:
             try:
                 tv = int(float(self._vars["outer_arc_tab_level"].get()))
             except (ValueError, tk.TclError):
                 return
             tv = max(0, min(OUTER_ARC_TAB_LEVEL_MAX, tv))
-            _tab_scale.set(float(tv))
+            _outer_tab_scale.set(float(tv))
 
-        self._vars["outer_arc_tab_level"].trace_add("write", lambda *_a: _sync_tab_scale())
-        _tab_scale.configure(
+        self._vars["outer_arc_tab_level"].trace_add("write", lambda *_a: _sync_outer_tab_scale())
+        _outer_tab_scale.configure(
             command=lambda v: self._vars["outer_arc_tab_level"].set(str(int(round(float(v)))))
         )
-        _tab_scale.pack(fill=tk.X)
-        _sync_tab_scale()
+        _outer_tab_scale.pack(fill=tk.X)
+        _sync_outer_tab_scale()
+
+        tab_bar2 = ttk.Frame(sidebar)
+        tab_bar2.pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(
+            tab_bar2,
+            text="Strip inner (tip) tab (0–4 · hub long edge: level × d/200, linear cm)",
+            font=("TkDefaultFont", 9),
+        ).pack(anchor=tk.W)
+        _strip_tab_scale = ttk.Scale(tab_bar2, from_=0, to=4, orient=tk.HORIZONTAL, takefocus=0)
+
+        def _sync_strip_tab_scale(_v: str = "") -> None:
+            try:
+                tv = int(float(self._vars["strip_inner_tab_level"].get()))
+            except (ValueError, tk.TclError):
+                return
+            tv = max(0, min(OUTER_ARC_TAB_LEVEL_MAX, tv))
+            _strip_tab_scale.set(float(tv))
+
+        self._vars["strip_inner_tab_level"].trace_add("write", lambda *_a: _sync_strip_tab_scale())
+        _strip_tab_scale.configure(
+            command=lambda v: self._vars["strip_inner_tab_level"].set(str(int(round(float(v)))))
+        )
+        _strip_tab_scale.pack(fill=tk.X)
+        _sync_strip_tab_scale()
 
         ttk.Label(
             sidebar,

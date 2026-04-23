@@ -7,9 +7,10 @@
   "electrode_outer_diameter": 10.0,
   "strip_width": 0.5,
   "slice_square_side_extra_cm": 1.0,
-  "outer_arc_tab_level": 4,
+  "outer_arc_tab_level": 2,
+  "strip_inner_tab_level": 2,
   "ring_tab_on_outer": true,
   "ring_tab_on_inner": true,
   "board_outer_diameter": 60.0,
-  "board_drill_hole_diameter": 0.1
+  "board_slot_size_cm": 0.5
 }

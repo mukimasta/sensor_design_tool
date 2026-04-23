@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from .params import Params
+from .params import Params, outer_arc_tab_width_cm, strip_inner_tab_width_cm
 
 # 1 user unit in SVG = 1 cm; viewBox margin around content (cm).
 SVG_MARGIN_CM = 1.0
@@ -50,18 +50,154 @@ def fabric_slices_square_half_side_cm(p: Params) -> float:
     return fabric_slices_square_side_cm(p) / 2.0
 
 
-def iter_board_drill_hole_centers_cm(p: Params):
+# Board slot: one rounded rect per ring, center on ring **outer** circle; 0° / 180° by ring index (inner=0).
+# Long edge tangential, short along radial. Single size param scales W_tan and W_rad.
+BOARD_SLOT_TANGENT_SCALE = 1.0
+BOARD_SLOT_RADIAL_SCALE = 0.3
+BOARD_SLOT_RRECT_CORNER_FRAC = 0.2
+# Fabric ring tab (no-cut arc) at the same azimuth as the board slot: 0.8 × slot long edge (tangent)
+RING_TAB_HOLE_ALIGN_SCALE = 0.8
+
+
+def board_slot_tangent_radial_rx_cm(p: Params) -> tuple[float, float, float]:
+    """If board_slot_size_cm > 0: (w_tan, w_rad, corner_r). Otherwise (0,0,0)."""
+    s = float(p.board_slot_size_cm)
+    if s <= 0.0:
+        return (0.0, 0.0, 0.0)
+    w_tan = s * BOARD_SLOT_TANGENT_SCALE
+    w_rad = s * BOARD_SLOT_RADIAL_SCALE
+    r_c = min(w_tan, w_rad) * BOARD_SLOT_RRECT_CORNER_FRAC
+    m = 0.5 * min(w_tan, w_rad)
+    r_c = min(r_c, m)
+    return (w_tan, w_rad, r_c)
+
+
+def _rrect_s_v_path_points(
+    w: float, h: float, r_corner: float, n_arc: int = 6
+) -> list[tuple[float, float]]:
     """
-    Board-layer drill holes at the same radii/angles as ring centers: innermost ring first;
-    per ring 0°, 90°, 180°, 270° on that ring's center radius. Yields (x, y) in cm.
-    No yields if board_drill_hole_diameter is 0.
+    (s, v) CCW, centered at 0, s = tangential axis, v = radial axis; y-up in local 2D.
     """
-    if p.board_drill_hole_diameter <= 0:
-        return
-    for rc in ring_center_radii(p):
-        for deg in (0, 90, 180, 270):
-            rad = math.radians(deg)
-            yield (rc * math.cos(rad), rc * math.sin(rad))
+    w2, h2 = w * 0.5, h * 0.5
+    if w <= 0 or h <= 0:
+        return []
+    r = min(float(r_corner), w2, h2)
+    if r < 1e-9:
+        return [(-w2, -h2), (w2, -h2), (w2, h2), (-w2, h2), (-w2, -h2)]
+    c_br = (w2 - r, -h2 + r)
+    c_tr = (w2 - r, h2 - r)
+    c_tl = (-w2 + r, h2 - r)
+    c_bl = (-w2 + r, -h2 + r)
+    n_arc = max(2, n_arc)
+
+    def add_arc(
+        cxy: tuple[float, float], a0: float, a1: float, out: list[tuple[float, float]]
+    ) -> None:
+        for i in range(1, n_arc + 1):
+            t = a0 + (a1 - a0) * (i / n_arc)
+            x = cxy[0] + r * math.cos(t)
+            y = cxy[1] + r * math.sin(t)
+            if out and abs(x - out[-1][0]) < 1e-9 and abs(y - out[-1][1]) < 1e-9:
+                continue
+            out.append((x, y))
+
+    out: list[tuple[float, float]] = [(-w2 + r, -h2)]
+    out.append((w2 - r, -h2))
+    add_arc(c_br, -0.5 * math.pi, 0.0, out)
+    out.append((w2, h2 - r))
+    add_arc(c_tr, 0.0, 0.5 * math.pi, out)
+    out.append((-w2 + r, h2))
+    add_arc(c_tl, 0.5 * math.pi, math.pi, out)
+    out.append((-w2, -h2 + r))
+    add_arc(c_bl, math.pi, 1.5 * math.pi, out)
+    if abs(out[0][0] - out[-1][0]) < 1e-7 and abs(out[0][1] - out[-1][1]) < 1e-7:
+        out.pop()
+    return out
+
+
+def _board_slot_world_path_points(
+    p: Params, rc: float, ang_deg: float, w_tan: float, w_rad: float, r_c: float
+) -> list[tuple[float, float]]:
+    R = rc + p.ring_width * 0.5
+    th = math.radians(ang_deg)
+    tdx, tdy = -math.sin(th), math.cos(th)
+    rdx, rdy = math.cos(th), math.sin(th)
+    cx = R * math.cos(th)
+    cy = R * math.sin(th)
+    pts: list[tuple[float, float]] = []
+    for s, v in _rrect_s_v_path_points(w_tan, w_rad, r_c):
+        pts.append((cx + s * tdx + v * rdx, cy + s * tdy + v * rdy))
+    return pts
+
+
+def board_slot_path_d(p: Params, rc: float, ring_index: int) -> str:
+    """One closed rounded-rect path d= for a ring, or "" if off."""
+    w_tan, w_rad, r_c = board_slot_tangent_radial_rx_cm(p)
+    if w_tan <= 0.0 or w_rad <= 0.0:
+        return ""
+    ang_deg = 0.0 if (ring_index % 2 == 0) else 180.0
+    pts = _board_slot_world_path_points(p, rc, ang_deg, w_tan, w_rad, r_c)
+    if len(pts) < 3:
+        return ""
+    parts = [f"M {pts[0][0]:.6g} {pts[0][1]:.6g}"]
+    for x, y in pts[1:]:
+        parts.append(f"L {x:.6g} {y:.6g}")
+    if parts:
+        parts.append("Z")
+    return " ".join(parts)
+
+
+def board_slot_path_ds_all_rings(p: Params) -> list[str]:
+    """One path d= per ring (inner first), or empty if slots off."""
+    if p.board_slot_size_cm <= 0.0:
+        return []
+    out: list[str] = []
+    for i, rc in enumerate(ring_center_radii(p)):
+        d = board_slot_path_d(p, rc, i)
+        if d:
+            out.append(d)
+    return out
+
+
+def board_slot_world_polylines_cm(p: Params) -> list[list[tuple[float, float]]]:
+    """Closed polylines for preview (one per ring)."""
+    w_tan, w_rad, r_c = board_slot_tangent_radial_rx_cm(p)
+    if w_tan <= 0.0 or w_rad <= 0.0:
+        return []
+    out: list[list[tuple[float, float]]] = []
+    for i, rc in enumerate(ring_center_radii(p)):
+        ang = 0.0 if (i % 2 == 0) else 180.0
+        pts = _board_slot_world_path_points(p, rc, ang, w_tan, w_rad, r_c)
+        if len(pts) >= 2:
+            out.append(pts)
+    return out
+
+
+def _board_slot_corner_farthest_radius(
+    w_tan: float, w_rad: float, r_c: float, R: float, ang_deg: float
+) -> float:
+    th = math.radians(ang_deg)
+    tdx, tdy = -math.sin(th), math.cos(th)
+    rdx, rdy = math.cos(th), math.sin(th)
+    cx, cy = R * math.cos(th), R * math.sin(th)
+    m = 0.0
+    for s, v in _rrect_s_v_path_points(w_tan, w_rad, r_c, n_arc=4):
+        x, y = cx + s * tdx + v * rdx, cy + s * tdy + v * rdy
+        m = max(m, math.hypot(x, y))
+    return m
+
+
+def board_slot_max_clearance_radius_cm(p: Params) -> float:
+    """Outermost distance from origin that any board slot point reaches; 0 if none."""
+    w_tan, w_rad, r_c = board_slot_tangent_radial_rx_cm(p)
+    if w_tan <= 0.0 or w_rad <= 0.0:
+        return 0.0
+    m = 0.0
+    for i, rc in enumerate(ring_center_radii(p)):
+        R = rc + p.ring_width * 0.5
+        ang = 0.0 if (i % 2 == 0) else 180.0
+        m = max(m, _board_slot_corner_farthest_radius(w_tan, w_rad, r_c, R, ang))
+    return m
 
 
 def beat_center_degrees(i: int, p: Params) -> float:
@@ -138,9 +274,46 @@ def strip_long_edge_segments(i: int, p: Params) -> list[tuple[tuple[float, float
     return [(start_m, end_m), (start_p, end_p)]
 
 
+def _trim_strip_long_edge_segment_inner(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    trim_cm: float,
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Shorten the segment at the inner (hub-side) end by trim_cm along the line. None if no cut left."""
+    if trim_cm <= 0:
+        return (start, end)
+    x0, y0 = start
+    x1, y1 = end
+    dx = x1 - x0
+    dy = y1 - y0
+    length = math.hypot(dx, dy)
+    if length < 1e-12:
+        return None
+    if trim_cm >= length - 1e-9:
+        return None
+    s = trim_cm / length
+    return ((x0 + s * dx, y0 + s * dy), (x1, y1))
+
+
+def strip_long_edge_cut_segments(
+    i: int, p: Params
+) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """
+    Long-edge segments as in SVG: same as strip_long_edge_segments but each inner end is pulled outward by
+    strip_inner_tab_width_cm (linear along the cut).
+    """
+    t = strip_inner_tab_width_cm(p)
+    out: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for seg in strip_long_edge_segments(i, p):
+        trimmed = _trim_strip_long_edge_segment_inner(seg[0], seg[1], t)
+        if trimmed is not None:
+            out.append(trimmed)
+    return out
+
+
 def strip_long_edges_path_d(i: int, p: Params) -> str:
     parts: list[str] = []
-    for (x0, y0), (x1, y1) in strip_long_edge_segments(i, p):
+    for (x0, y0), (x1, y1) in strip_long_edge_cut_segments(i, p):
         parts.append(f"M {x0:.6g} {y0:.6g} L {x1:.6g} {y1:.6g}")
     return " ".join(parts)
 
@@ -365,6 +538,163 @@ def ring_circle_cut_polylines_cm(
     return [arc_lo, arc_hi]
 
 
+def ring_circle_cut_polylines_two_gaps_cm(
+    radius: float, gap_0_cm: float, gap_180_cm: float, nseg_per_arc: int = 40
+) -> list[list[tuple[float, float]]]:
+    """
+    Un-cut (tab) arc lengths at +x (0°) and -x (180°) in cm, possibly different.
+    If both zero, one nearly closed cut circle (same as single gap=0). If equal, defers to symmetric.
+    """
+    g0 = max(0.0, float(gap_0_cm))
+    g1 = max(0.0, float(gap_180_cm))
+    if radius <= 0:
+        return []
+    if abs(g0 - g1) < 1e-12:
+        return ring_circle_cut_polylines_cm(radius, g0, nseg_per_arc)
+    if g0 < 1e-12 and g1 < 1e-12:
+        return ring_circle_cut_polylines_cm(radius, 0.0, nseg_per_arc)
+
+    max_each = math.pi * radius * (1.0 - 1e-9)
+    g0 = min(g0, max_each)
+    g1 = min(g1, max_each)
+    max_sum = 2.0 * math.pi * radius * (1.0 - 1e-6)
+    if g0 + g1 >= max_sum and g0 + g1 > 0:
+        s = (max_sum * 0.999) / (g0 + g1)
+        g0, g1 = g0 * s, g1 * s
+
+    dt0 = g0 / radius
+    dt1 = g1 / radius
+
+    def sample_arc(a0: float, a1: float) -> list[tuple[float, float]]:
+        n = max(2, nseg_per_arc)
+        out: list[tuple[float, float]] = []
+        for i in range(n + 1):
+            t = i / n
+            ang = a0 + t * (a1 - a0)
+            out.append((radius * math.cos(ang), radius * math.sin(ang)))
+        return out
+
+    arc_lo = sample_arc(0.5 * dt0, math.pi - 0.5 * dt1)
+    arc_hi = sample_arc(math.pi + 0.5 * dt1, 2.0 * math.pi - 0.5 * dt0)
+    return [arc_lo, arc_hi]
+
+
+def ring_circle_cut_path_d_two_gaps_cm(radius: float, gap_0_cm: float, gap_180_cm: float) -> str:
+    """SVG d= for cut with possibly different no-cut arc lengths at 0° and 180°."""
+    parts: list[str] = []
+    for ch in ring_circle_cut_polylines_two_gaps_cm(radius, gap_0_cm, gap_180_cm):
+        d = path_d_from_points(ch)
+        if d:
+            parts.append(d)
+    return " ".join(parts)
+
+
+def fabric_ring_tab_gaps_at_0_180_cm(p: Params, ring_index: int) -> tuple[float, float]:
+    """
+    Un-cut arc lengths (cm) at 0° and 180° for the **outer** ring circle only (used with ring_tab_on_outer).
+    Inner ring boundary uses symmetric outer_arc_tab only. Board slot: inner ring index 0° then 180° per
+    ring; the side aligned with the board slot uses 0.8 × slot long edge; the opposite uses
+    outer_arc_tab_width_cm. If board slots are off, both use outer_arc_tab.
+    """
+    g_o = outer_arc_tab_width_cm(p)
+    if p.board_slot_size_cm <= 0.0:
+        return (g_o, g_o)
+    w_tan = float(p.board_slot_size_cm) * BOARD_SLOT_TANGENT_SCALE
+    g_h = RING_TAB_HOLE_ALIGN_SCALE * w_tan
+    if ring_index % 2 == 0:
+        return (g_h, g_o)
+    return (g_o, g_h)
+
+
+def _ring_outer_hole_lead_tail_return_subpaths_cm(
+    p2: tuple[float, float],
+    q: tuple[float, float],
+    w_line: float,
+    tail_tab_cm: float,
+) -> list[list[tuple[float, float]]]:
+    """
+    Radial tail P2 → Q (inward); uncut tab length tail_tab_cm on the tail only (outer_arc tab), not on the ring.
+    Returns 0–2 open polylines (two if tab splits the segment).
+    """
+    if w_line < 1e-12:
+        return []
+    g = max(0.0, float(tail_tab_cm))
+    if g < 1e-12:
+        return [[p2, q]]
+    if g >= w_line - 1e-9:
+        return []
+    s1 = (w_line - g) * 0.5
+    ux = (q[0] - p2[0]) / w_line
+    uy = (q[1] - p2[1]) / w_line
+    a1 = (p2[0] + s1 * ux, p2[1] + s1 * uy)
+    a2 = (p2[0] + (s1 + g) * ux, p2[1] + (s1 + g) * uy)
+    return [[p2, a1], [a2, q]]
+
+
+def ring_outer_hole_lead_subpaths_cm(
+    p: Params, r_out: float, ring_index: int, n_quarter_arc: int = 32
+) -> list[list[tuple[float, float]]]:
+    """
+    Open polylines: (1) tab end on r_out → W_rad out → 90° CW on r=r_out+W_rad; (2–3) optional return
+    P2→r_out with gap = outer_arc_tab_width_cm on the tail (two segments if tab > 0 and < w_rad).
+    """
+    if p.board_slot_size_cm <= 0.0 or not p.ring_tab_on_outer:
+        return []
+    _w, w_rad, _rxc = board_slot_tangent_radial_rx_cm(p)
+    if w_rad < 1e-12 or r_out < 1e-12:
+        return []
+    g0, g180 = fabric_ring_tab_gaps_at_0_180_cm(p, ring_index)
+    g_h = g0 if (ring_index % 2 == 0) else g180
+    if g_h < 1e-12:
+        return []
+    phi = 0.0 if (ring_index % 2 == 0) else math.pi
+    d_half = g_h / (2.0 * r_out)
+    a0 = phi + d_half
+    c0, s0 = math.cos(a0), math.sin(a0)
+    r_big = r_out + w_rad
+    main: list[tuple[float, float]] = [
+        (r_out * c0, r_out * s0),
+        (r_big * c0, r_big * s0),
+    ]
+    nq = max(2, n_quarter_arc)
+    for i in range(1, nq + 1):
+        t = i / nq
+        a = a0 - 0.5 * math.pi * t
+        main.append((r_big * math.cos(a), r_big * math.sin(a)))
+    p2 = main[-1]
+    a_end = a0 - 0.5 * math.pi
+    q = (r_out * math.cos(a_end), r_out * math.sin(a_end))
+    w_line = math.hypot(q[0] - p2[0], q[1] - p2[1])
+    tail_tab = outer_arc_tab_width_cm(p)
+    tail_parts = _ring_outer_hole_lead_tail_return_subpaths_cm(p2, q, w_line, tail_tab)
+    out: list[list[tuple[float, float]]] = [main]
+    out.extend(tail_parts)
+    return out
+
+
+def ring_outer_hole_lead_path_d(p: Params, r_out: float, ring_index: int, n_quarter_arc: int = 32) -> str:
+    """
+    Extra cut: hole tab on r_out → radial W_rad → 90° CW on r=r_out+W_rad, then return to r_out with optional
+    middle gap on the tail = outer_arc_tab (not on the main ring circle).
+    """
+    subs = ring_outer_hole_lead_subpaths_cm(p, r_out, ring_index, n_quarter_arc=n_quarter_arc)
+    if not subs:
+        return ""
+    parts: list[str] = []
+    for ch in subs:
+        d = path_d_from_points(ch)
+        if d:
+            parts.append(d)
+    return " ".join(parts)
+
+
+def ring_outer_hole_lead_points_cm(
+    p: Params, r_out: float, ring_index: int, n_quarter_arc: int = 32
+) -> list[list[tuple[float, float]]]:
+    """Subpaths in cm for preview (main + optional return with tab gap)."""
+    return ring_outer_hole_lead_subpaths_cm(p, r_out, ring_index, n_quarter_arc=n_quarter_arc)
+
+
 def ring_circle_cut_path_d_cm(radius: float, gap_arc_len_cm: float) -> str:
     """SVG d= for cut lines: gaps (tabs) at 0° and 180° when gap_arc_len_cm > 0; else closed-ish full circle polyline."""
     parts: list[str] = []
@@ -498,9 +828,14 @@ def content_radius_cm(p: Params) -> float:
 
 
 def content_radius_rings_only_cm(p: Params) -> float:
-    """Bounding radius for ring cut lines only."""
+    """Bounding radius for ring cut lines only, including hole lead to r = r_out + W_rad (outermost ring)."""
     centers = ring_center_radii(p)
-    return max(centers) + p.ring_width / 2.0
+    r_base = max(centers) + p.ring_width / 2.0
+    if p.board_slot_size_cm > 0.0 and p.ring_tab_on_outer:
+        w_r = board_slot_tangent_radial_rx_cm(p)[1]
+        if w_r > 0.0:
+            return r_base + w_r
+    return r_base
 
 
 def content_radius_slices_only_cm(p: Params) -> float:
@@ -518,11 +853,10 @@ def content_radius_board_cm(p: Params) -> float:
 
 
 def content_radius_board_drill_extent_cm(p: Params) -> float:
-    """Outermost board drill hole edge from origin (cm). 0 if board_drill_hole_diameter is 0."""
-    if p.board_drill_hole_diameter <= 0:
+    """Outermost board cutout (rounded slot) from origin (cm). 0 if board slots off."""
+    if p.board_slot_size_cm <= 0:
         return 0.0
-    max_rc = max(ring_center_radii(p))
-    return max_rc + p.board_drill_hole_diameter / 2.0
+    return board_slot_max_clearance_radius_cm(p)
 
 
 def content_radius_unified_cm(p: Params) -> float:
