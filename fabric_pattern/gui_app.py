@@ -414,6 +414,24 @@ def _preview_fiducials(
         )
 
 
+def _preview_ring_registration_holes(
+    canvas: tk.Canvas, cx: float, cy: float, p: Params, scale: float
+) -> None:
+    """1 mm drill circles at electrode corners; red stroke (fabric_rings SVG cut layer)."""
+    r_px = FIDUCIAL_RADIUS_CM * scale
+    for x, y in fiducial_centers_cm(p):
+        px, py = _cm_to_canvas(x, y, cx, cy, scale)
+        canvas.create_oval(
+            px - r_px,
+            py - r_px,
+            px + r_px,
+            py + r_px,
+            fill="",
+            outline=PREVIEW_STROKE,
+            width=1,
+        )
+
+
 def _preview_ring_fills(canvas: tk.Canvas, cx: float, cy: float, p: Params, scale: float) -> None:
     annuli: list[tuple[float, float]] = []
     for rc in ring_center_radii(p):
@@ -851,6 +869,8 @@ def draw_preview(
                     f_lead.extend([qx, qy])
                 if len(f_lead) >= 4:
                     canvas.create_line(*f_lead, fill=PREVIEW_STROKE, width=1)
+        if layer == "fabric_rings":
+            _preview_ring_registration_holes(canvas, cx, cy, p, scale)
         if layer == "all_layers":
             _preview_board_slot_outlines(canvas, cx, cy, p, scale)
 

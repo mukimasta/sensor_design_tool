@@ -122,6 +122,7 @@ def build_svg_fabric_rings(p: Params) -> str:
     board slots off, outer also uses outer_arc only. When board + outer tab, extra open path: from drill-tab
     end, radial W_rad, 90° CW on r = r_out + W_rad, then radial return to r_out with a gap = outer_arc tab on
     the tail only.
+    Plus four registration holes (1 mm diameter) at electrode-square corners, same as board fiducials.
     Stroke only, red; no fill. ViewBox matches rings/slices/board (unified extent).
     """
     half = view_box_half_extent_for_radius(content_radius_unified_cm(p))
@@ -167,6 +168,11 @@ def build_svg_fabric_rings(p: Params) -> str:
         d_lead = ring_outer_hole_lead_path_d(p, r_out, ring_i)
         if d_lead:
             parts.append(f'<path d="{d_lead}"/>')
+    r_hole = FIDUCIAL_RADIUS_CM
+    parts.append('<g id="ring_registration_holes">')
+    for hx, hy in fiducial_centers_cm(p):
+        parts.append(f'<circle cx="{hx:.6g}" cy="{hy:.6g}" r="{r_hole:.6g}"/>')
+    parts.append("</g>")
     parts.append("</g></svg>")
     return "\n".join(parts)
 

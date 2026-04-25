@@ -7,3 +7,16 @@ dependencies = [
     "reportlab>=4.4.10",
     "svglib>=1.6.0",
 ]
+
+[project.scripts]
+tool = "fabric_pattern.gui_app:main"
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["fabric_pattern"]
+
+[tool.uv]
+package = true
