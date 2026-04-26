@@ -51,8 +51,8 @@ def ring_annular_gap_radial_cm(p: Params) -> float | None:
 
 
 def fabric_slices_square_side_cm(p: Params) -> float:
-    """Axis-aligned square cut around electrode: side = electrode_outer_diameter + slice_square_side_extra_cm."""
-    return float(p.electrode_outer_diameter) + float(p.slice_square_side_extra_cm)
+    """Axis-aligned square cut around electrode: side = fabric_square_side_cm."""
+    return float(p.fabric_square_side_cm)
 
 
 def fabric_slices_square_half_side_cm(p: Params) -> float:
@@ -62,7 +62,7 @@ def fabric_slices_square_half_side_cm(p: Params) -> float:
 # Board slot: one rounded rect per ring, center on ring **outer** circle; 0° / 180° by ring index (inner=0).
 # Long edge tangential, short along radial. Single size param scales W_tan and W_rad.
 BOARD_SLOT_TANGENT_SCALE = 1.0
-BOARD_SLOT_RADIAL_SCALE = 0.3
+BOARD_SLOT_RADIAL_SCALE = 0.5
 BOARD_SLOT_RRECT_CORNER_FRAC = 0.2
 # Fabric ring tab (no-cut arc) at the same azimuth as the board slot: 0.8 × slot long edge (tangent)
 RING_TAB_HOLE_ALIGN_SCALE = 0.8

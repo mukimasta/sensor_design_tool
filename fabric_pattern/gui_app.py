@@ -60,16 +60,19 @@ from .svg_export import (
     build_svg_board,
     build_svg_fabric_rings,
     build_svg_fabric_slices,
-    build_svg_ring_max_envelope,
+    build_svg_velostat,
 )
 
 LAYER_NAMES = (
     "fabric_rings",
     "fabric_slices",
     "board",
-    "ring_max_envelope",
+    "velostat",
     "all_layers",
 )
+
+# Imperial quick-set: outer fabric square side = 24 inches on a side.
+FABRIC_SQUARE_SIDE_24IN_CM = 24.0 * 2.54
 
 # Minimum preview canvas size; actual size follows the window (see _preview_canvas_dims).
 CANVAS_SIZE = 720
@@ -629,7 +632,7 @@ def _preview_dims_fabric_slices(
         _preview_legend(
             canvas,
             [
-                f"square side = {sq:.3g} cm (φ electrode + {p.slice_square_side_extra_cm:.3g})",
+                f"square side = {sq:.3g} cm (fabric_square_side_cm, φ electrode = {p.electrode_outer_diameter:.3g})",
                 f"sector_count = {n}  →  {ang:.3g}°/sector",
                 f"outer_arc_tab: {otab:.3g} cm/end (L{p.outer_arc_tab_level})  |  "
                 f"strip_inner: {sit:.3g} cm/edge (L{p.strip_inner_tab_level})",
@@ -723,7 +726,7 @@ def _preview_dims_all_layers(canvas: tk.Canvas, cx: float, cy: float, scale: flo
             else ""
         ),
         "— Slices —",
-        f"square side {fabric_slices_square_side_cm(p):.3g} cm (φ + {p.slice_square_side_extra_cm:.3g})  |  "
+        f"square side {fabric_slices_square_side_cm(p):.3g} cm (param)  |  φ electrode {p.electrode_outer_diameter:.3g} cm  |  "
         f"electrode R {re:.3g} cm  |  strip {p.strip_width:.3g}  |  "
         f"{p.sector_count} × {360.0 / p.sector_count:.3g}°",
         f"slice gap @ outer {gap_len:.3g} cm  |  "
@@ -756,7 +759,7 @@ def draw_preview(
     r_fit = min(cx, cy)
     scale = r_fit * PREVIEW_FIT / half
 
-    if layer == "ring_max_envelope":
+    if layer == "velostat":
         r_cm = largest_ring_outer_radius_cm(p)
         r_px = r_cm * scale
         canvas.create_oval(
@@ -771,7 +774,7 @@ def draw_preview(
         _preview_legend(
             canvas,
             [
-                "ring_max_envelope",
+                "velostat",
                 f"φ = ring_center_diameter_max + ring_width = {p.ring_center_diameter_max + p.ring_width:.3g} cm",
                 f"R = {r_cm:.3g} cm",
             ],
@@ -940,7 +943,19 @@ class FabricPatternApp(ttk.Frame):
                 self._vars[key] = v
                 v.trace_add("write", self._schedule_redraw)
                 ttk.Label(form, text=label).grid(row=row, column=0, sticky=tk.W, padx=(0, 6), pady=3)
-                ttk.Entry(form, textvariable=v, width=14).grid(row=row, column=1, sticky=tk.EW, pady=3)
+                if key == "fabric_square_side_cm":
+                    ent_row = ttk.Frame(form)
+                    ent_row.grid(row=row, column=1, sticky=tk.EW, pady=3)
+                    ent_row.columnconfigure(0, weight=1)
+                    ttk.Entry(ent_row, textvariable=v, width=10).grid(row=0, column=0, sticky=tk.EW)
+                    ttk.Button(
+                        ent_row,
+                        text='24"',
+                        width=4,
+                        command=self._set_fabric_square_24in,
+                    ).grid(row=0, column=1, padx=(6, 0))
+                else:
+                    ttk.Entry(form, textvariable=v, width=14).grid(row=row, column=1, sticky=tk.EW, pady=3)
         form.columnconfigure(1, weight=1)
 
         tab_bar = ttk.Frame(sidebar)
@@ -1049,6 +1064,10 @@ class FabricPatternApp(ttk.Frame):
         ttk.Button(bottom, text="Quit", command=self._quit).pack(side=tk.LEFT)
 
         self._do_redraw()
+
+    def _set_fabric_square_24in(self) -> None:
+        self._vars["fabric_square_side_cm"].set(f"{FABRIC_SQUARE_SIDE_24IN_CM:.6g}")
+        self._schedule_redraw()
 
     def _refresh_config_combo(self) -> None:
         self._config_combo["values"] = list_named_configs()
@@ -1181,7 +1200,7 @@ class FabricPatternApp(ttk.Frame):
             "fabric_rings.svg": build_svg_fabric_rings(p),
             "fabric_slices.svg": build_svg_fabric_slices(p),
             "board.svg": build_svg_board(p),
-            "ring_max_envelope.svg": build_svg_ring_max_envelope(p),
+            "velostat.svg": build_svg_velostat(p),
         }
         try:
             for name, svg in files.items():
@@ -1191,7 +1210,7 @@ class FabricPatternApp(ttk.Frame):
             return
         messagebox.showinfo(
             "Saved",
-            f"Wrote {len(files)} SVG files (rings, slices, board, ring_max_envelope) to:\n{folder.resolve()}",
+            f"Wrote {len(files)} SVG files (rings, slices, board, velostat) to:\n{folder.resolve()}",
         )
 
     def _on_export_pdf(self) -> None:
@@ -1210,7 +1229,7 @@ class FabricPatternApp(ttk.Frame):
             return
         messagebox.showinfo(
             "Exported",
-            f"Wrote fabric_rings.pdf, fabric_slices.pdf, board.pdf, and ring_max_envelope.pdf to:\n{folder.resolve()}",
+            f"Wrote fabric_rings.pdf, fabric_slices.pdf, board.pdf, and velostat.pdf to:\n{folder.resolve()}",
         )
 
     def _on_export_all_downloads(self) -> None:
@@ -1224,7 +1243,7 @@ class FabricPatternApp(ttk.Frame):
             "fabric_rings.svg": build_svg_fabric_rings(p),
             "fabric_slices.svg": build_svg_fabric_slices(p),
             "board.svg": build_svg_board(p),
-            "ring_max_envelope.svg": build_svg_ring_max_envelope(p),
+            "velostat.svg": build_svg_velostat(p),
         }
         try:
             for name, svg in svgs.items():
@@ -1236,7 +1255,7 @@ class FabricPatternApp(ttk.Frame):
         self._status_var.set(f"Exported 8 files to {folder.resolve()}")
         messagebox.showinfo(
             "Exported",
-            f"Wrote 8 files (4 SVG + 4 PDF, including ring_max_envelope) to:\n{folder.resolve()}",
+            f"Wrote 8 files (4 SVG + 4 PDF, including velostat) to:\n{folder.resolve()}",
         )
 
 

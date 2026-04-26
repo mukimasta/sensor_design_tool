@@ -24,8 +24,8 @@ class Params:
     sector_count: int = 16
     electrode_outer_diameter: float = 40.0
     strip_width: float = 0.5
-    # fabric_slices: axis-aligned square cut; side = electrode_outer_diameter + this (cm).
-    slice_square_side_extra_cm: float = 1.0
+    # fabric_slices: axis-aligned outer square cut; side length in cm (independent of electrode).
+    fabric_square_side_cm: float = 41.0
     outer_arc_tab_level: int = 0  # 0–4: per-end tab on sector outer arc = level × (d/200) cm
     strip_inner_tab_level: int = 0  # 0–4: strip long-edge inner (hub) tab = level × (d/200) cm linear; independent
     ring_tab_on_outer: bool = False  # ring cut: gaps on outer circle at 0° & 180° (uses outer_arc tab length)
@@ -81,8 +81,8 @@ FIELD_ROWS: tuple[tuple[str, str, str], ...] = (
     ("sector_count", "sector_count", "int"),
     ("electrode_outer_diameter", "electrode_outer_diameter [cm]", "float"),
     (
-        "slice_square_side_extra_cm",
-        "slice_square_side_extra_cm [cm, square side = electrode diameter + this]",
+        "fabric_square_side_cm",
+        "fabric_square_side_cm [cm, outer square side]",
         "float",
     ),
     ("strip_width", "strip_width [cm]", "float"),
@@ -162,8 +162,10 @@ def validate(p: Params) -> str | None:
         return "ring_center_diameter_max must be >= ring_center_diameter_min."
     if p.electrode_outer_diameter <= 0:
         return "electrode_outer_diameter must be positive."
-    if p.slice_square_side_extra_cm < 0:
-        return "slice_square_side_extra_cm must be >= 0."
+    if p.fabric_square_side_cm <= 0:
+        return "fabric_square_side_cm must be positive."
+    if p.fabric_square_side_cm < p.electrode_outer_diameter - 1e-9:
+        return "fabric_square_side_cm must be >= electrode_outer_diameter (square contains electrode circle)."
     if p.board_outer_diameter <= 0:
         return "board_outer_diameter must be positive."
     if p.ring_center_diameter_min <= p.ring_width:
@@ -198,6 +200,14 @@ def raw_value_for_param(key: str, raw: dict) -> object | None:
             return float(raw["ring_center_radius_max"]) * 2.0
         if "radius_largest_ring" in raw:
             return float(raw["radius_largest_ring"]) * 2.0
+    if key == "fabric_square_side_cm":
+        if "slice_square_side_extra_cm" in raw:
+            ex = float(raw["slice_square_side_extra_cm"])
+            if "electrode_outer_diameter" in raw:
+                return float(raw["electrode_outer_diameter"]) + ex
+            if "electrode_outer_radius" in raw:
+                return float(raw["electrode_outer_radius"]) * 2.0 + ex
+        return None
     if key == "electrode_outer_diameter":
         if "electrode_outer_radius" in raw:
             return float(raw["electrode_outer_radius"]) * 2.0

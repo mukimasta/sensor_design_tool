@@ -6,7 +6,7 @@
   "sector_count": 8,
   "electrode_outer_diameter": 10.0,
   "strip_width": 0.5,
-  "slice_square_side_extra_cm": 1.0,
+  "fabric_square_side_cm": 11.0,
   "outer_arc_tab_level": 2,
   "strip_inner_tab_level": 2,
   "ring_tab_on_outer": true,

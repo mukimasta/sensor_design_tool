@@ -181,7 +181,7 @@ def build_svg_fabric_slices(p: Params) -> str:
     """
     Cut lines: outer arc per sector (optional end tabs: level × diameter/200 per end) + strip long edges
     (inner ends shortened by strip_inner_tab_level × diameter/200 per edge, independent of outer arc).
-    Axis-aligned square frame: side = electrode_outer_diameter + slice_square_side_extra_cm.
+    Axis-aligned square frame: side = fabric_square_side_cm.
     Stroke only, red; no fill. ViewBox matches rings/slices/board (unified extent).
     """
     half = view_box_half_extent_for_radius(content_radius_unified_cm(p))
@@ -198,16 +198,16 @@ def build_svg_fabric_slices(p: Params) -> str:
     return "\n".join(parts)
 
 
-def build_svg_ring_max_envelope(p: Params) -> str:
+def build_svg_velostat(p: Params) -> str:
     """
     Single circle: diameter = ring_center_diameter_max + ring_width (outer boundary of largest ring).
     Red stroke only; viewBox tight to this circle + standard margin.
     """
     r_ring = largest_ring_outer_radius_cm(p)
     half = view_box_half_extent_for_radius(r_ring)
-    parts = _svg_root_lines(half, "ring_max_envelope — φ_center_max + ring_width (cm)")
+    parts = _svg_root_lines(half, "velostat — φ_center_max + ring_width (cm)")
     parts.append(
-        f'<g id="ring_max_envelope" fill="none" stroke="{CUT_STROKE}" '
+        f'<g id="velostat" fill="none" stroke="{CUT_STROKE}" '
         f'stroke-width="{STROKE_WIDTH_CM}" stroke-linecap="round" stroke-linejoin="round">'
     )
     parts.append(f'<circle cx="0" cy="0" r="{r_ring:.6g}"/>')
