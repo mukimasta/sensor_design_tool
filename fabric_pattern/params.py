@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, cast
 
 # Legacy JSON keys (non-diameter renames only).
 _PARAM_LEGACY_KEYS: dict[str, str] = {
@@ -24,13 +25,15 @@ class Params:
     sector_count: int = 16
     electrode_outer_diameter: float = 40.0
     strip_width: float = 0.5
-    # fabric_slices: axis-aligned outer square cut; side length in cm (independent of electrode).
+    # Shared outer size for fabric square side and board diameter.
     fabric_square_side_cm: float = 41.0
     outer_arc_tab_level: int = 0  # 0–4: per-end tab on sector outer arc = level × (d/200) cm
     strip_inner_tab_level: int = 0  # 0–4: strip long-edge inner (hub) tab = level × (d/200) cm linear; independent
+    slice_merge_ring_index: int = -1  # -1=off; m merges slice pairs inside gap between ring m and m+1
     ring_tab_on_outer: bool = False  # ring cut: gaps on outer circle at 0° & 180° (uses outer_arc tab length)
     ring_tab_on_inner: bool = False  # same on inner circle
-    board_outer_diameter: float = 40.0  # board layer viewBox / hole layout extent (cm); not exported as outline
+    velostat_slice_centerlines: bool = False  # velostat cut: slice boundary centerlines without strip gap
+    board_outer_diameter: float = 41.0  # synced from fabric_square_side_cm; kept for geometry/storage compatibility
     # Board cutouts: one rounded-rect per ring, center on ring outer circle, 0°/180° alternation, long edge tangential; 0=off
     board_slot_size_cm: float = 0.1  # cm; scales W_tan and W_rad with fixed aspect ratio
 
@@ -82,7 +85,7 @@ FIELD_ROWS: tuple[tuple[str, str, str], ...] = (
     ("electrode_outer_diameter", "electrode_outer_diameter [cm]", "float"),
     (
         "fabric_square_side_cm",
-        "fabric_square_side_cm [cm, outer square side]",
+        "fabric_square_side_cm / board_outer_diameter [cm, outer size]",
         "float",
     ),
     ("strip_width", "strip_width [cm]", "float"),
@@ -96,9 +99,18 @@ FIELD_ROWS: tuple[tuple[str, str, str], ...] = (
         "strip_inner_tab_level [0–4, hub long edge: level × d/200 linear (cm), independent of outer arc tab]",
         "int",
     ),
+    (
+        "slice_merge_ring_index",
+        "slice_merge_ring_index [-1 off; m merges pairs inside gap between ring m and m+1]",
+        "int",
+    ),
     ("ring_tab_on_outer", "ring_tab_on_outer [cut gaps on ring outer circle at 0° & 180°]", "bool"),
     ("ring_tab_on_inner", "ring_tab_on_inner [cut gaps on ring inner circle at 0° & 180°]", "bool"),
-    ("board_outer_diameter", "board_outer_diameter [cm, viewBox extent for board layer; no outer outline export]", "float"),
+    (
+        "velostat_slice_centerlines",
+        "velostat_slice_centerlines [draw slice boundary centerlines on velostat, no strip gap]",
+        "bool",
+    ),
     (
         "board_slot_size_cm",
         "board_slot_size_cm [cm, 0=off; tangential+radial slot per ring, ring outer, 0°/180° alt; 1 size scales W]",
@@ -144,7 +156,8 @@ def params_from_strings(values: dict[str, str]) -> Params:
     kwargs: dict[str, int | float | bool] = {}
     for key, _label, kind in FIELD_SPEC:
         kwargs[key] = parse_value(values[key], kind)
-    return Params(**kwargs)
+    kwargs["board_outer_diameter"] = kwargs["fabric_square_side_cm"]
+    return Params(**cast(Any, kwargs))
 
 
 def validate(p: Params) -> str | None:
@@ -174,6 +187,12 @@ def validate(p: Params) -> str | None:
         return f"outer_arc_tab_level must be 0–{OUTER_ARC_TAB_LEVEL_MAX}."
     if p.strip_inner_tab_level < 0 or p.strip_inner_tab_level > OUTER_ARC_TAB_LEVEL_MAX:
         return f"strip_inner_tab_level must be 0–{OUTER_ARC_TAB_LEVEL_MAX}."
+    if p.slice_merge_ring_index < -1:
+        return "slice_merge_ring_index must be -1 or a ring index."
+    if p.slice_merge_ring_index >= p.ring_count - 1:
+        return "slice_merge_ring_index must be < ring_count - 1, or -1 to disable."
+    if p.slice_merge_ring_index >= 0 and p.sector_count % 2 != 0:
+        return "slice_merge_ring_index requires an even sector_count."
     if p.board_slot_size_cm > 0:
         from .geometry import board_slot_max_clearance_radius_cm
 

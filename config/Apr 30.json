@@ -1,0 +1,17 @@
+{
+  "ring_count": 8,
+  "ring_center_diameter_min": 8.0,
+  "ring_center_diameter_max": 55.0,
+  "ring_width": 2.7,
+  "sector_count": 32,
+  "electrode_outer_diameter": 59.0,
+  "strip_width": 0.3,
+  "fabric_square_side_cm": 60.96,
+  "outer_arc_tab_level": 2,
+  "strip_inner_tab_level": 4,
+  "slice_merge_ring_index": 1,
+  "ring_tab_on_outer": true,
+  "ring_tab_on_inner": true,
+  "board_outer_diameter": 60.0,
+  "board_slot_size_cm": 1.0
+}

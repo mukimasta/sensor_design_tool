@@ -41,6 +41,7 @@ def params_from_saved_dict(raw: dict[str, Any]) -> Params:
     kwargs["strip_inner_tab_level"] = max(
         0, min(OUTER_ARC_TAB_LEVEL_MAX, int(kwargs["strip_inner_tab_level"]))
     )
+    kwargs["board_outer_diameter"] = kwargs["fabric_square_side_cm"]
     return Params(**kwargs)
 
 

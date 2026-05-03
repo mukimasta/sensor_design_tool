@@ -26,7 +26,6 @@ from .geometry import (
     fabric_slices_square_side_cm,
     inter_sector_gap_outer_arc_length_cm,
     board_slot_world_polylines_cm,
-    fabric_ring_tab_gaps_at_0_180_cm,
     fiducial_centers_cm,
     FIDUCIAL_RADIUS_CM,
     iter_electrode_slices,
@@ -34,10 +33,11 @@ from .geometry import (
     ring_center_radii,
     ring_center_spacing_cm,
     ring_circle_cut_polylines_two_gaps_cm,
+    ring_outer_circle_cut_polylines_cm,
     ring_outer_hole_lead_points_cm,
     strip_footprint_polygon_cm,
-    strip_long_edge_cut_segments,
-    largest_ring_outer_radius_cm,
+    fabric_slice_strip_cut_polylines_cm,
+    velostat_slice_centerline_polylines_cm,
 )
 from .params import (
     FIELD_SPEC,
@@ -71,8 +71,8 @@ LAYER_NAMES = (
     "all_layers",
 )
 
-# Imperial quick-set: outer fabric square side = 24 inches on a side.
-FABRIC_SQUARE_SIDE_24IN_CM = 24.0 * 2.54
+# Imperial quick-set: outer fabric square side = 22 inches on a side.
+FABRIC_SQUARE_SIDE_22IN_CM = 22.0 * 2.54
 
 # Minimum preview canvas size; actual size follows the window (see _preview_canvas_dims).
 CANVAS_SIZE = 720
@@ -276,6 +276,30 @@ def _preview_ring_boundary_stroke(
         canvas.create_oval(cx - r_px, cy - r_px, cx + r_px, cy + r_px, outline=PREVIEW_STROKE, width=1)
 
 
+def _preview_ring_outer_boundary_stroke(
+    canvas: tk.Canvas,
+    cx: float,
+    cy: float,
+    p: Params,
+    ring_i: int,
+    r_cm: float,
+    scale: float,
+    *,
+    use_tab: bool,
+) -> None:
+    if use_tab:
+        for ch in ring_outer_circle_cut_polylines_cm(p, r_cm, ring_i):
+            flat: list[float] = []
+            for x, y in ch:
+                px, py = _cm_to_canvas(x, y, cx, cy, scale)
+                flat.extend([px, py])
+            if len(flat) >= 4:
+                canvas.create_line(*flat, fill=PREVIEW_STROKE, width=1)
+    else:
+        r_px = r_cm * scale
+        canvas.create_oval(cx - r_px, cy - r_px, cx + r_px, cy + r_px, outline=PREVIEW_STROKE, width=1)
+
+
 def _preview_board_slot_outlines(canvas: tk.Canvas, cx: float, cy: float, p: Params, scale: float) -> None:
     if p.board_slot_size_cm <= 0:
         return
@@ -383,11 +407,13 @@ def _preview_fabric_slices_cut_strokes(
             gflat.extend([px, py])
         if len(gflat) >= 4:
             canvas.create_line(*gflat, fill=stroke, width=1)
-    for i in range(p.sector_count):
-        for (x0, y0), (x1, y1) in strip_long_edge_cut_segments(i, p):
-            ax, ay = _cm_to_canvas(x0, y0, cx, cy, scale)
-            bx, by = _cm_to_canvas(x1, y1, cx, cy, scale)
-            canvas.create_line(ax, ay, bx, by, fill=stroke, width=1)
+    for pl in fabric_slice_strip_cut_polylines_cm(p):
+        flat_pl: list[float] = []
+        for x, y in pl:
+            px, py = _cm_to_canvas(x, y, cx, cy, scale)
+            flat_pl.extend([px, py])
+        if len(flat_pl) >= 4:
+            canvas.create_line(*flat_pl, fill=stroke, width=1)
     hs = fabric_slices_square_half_side_cm(p)
     canvas.create_rectangle(
         cx - hs * scale,
@@ -760,7 +786,7 @@ def draw_preview(
     scale = r_fit * PREVIEW_FIT / half
 
     if layer == "velostat":
-        r_cm = largest_ring_outer_radius_cm(p)
+        r_cm = p.fabric_square_side_cm / 2.0
         r_px = r_cm * scale
         canvas.create_oval(
             cx - r_px,
@@ -771,12 +797,25 @@ def draw_preview(
             outline=PREVIEW_STROKE,
             width=1,
         )
+        if p.velostat_slice_centerlines:
+            for pl in velostat_slice_centerline_polylines_cm(p):
+                flat: list[float] = []
+                for x, y in pl:
+                    px, py = _cm_to_canvas(x, y, cx, cy, scale)
+                    flat.extend([px, py])
+                if len(flat) >= 4:
+                    canvas.create_line(*flat, fill=PREVIEW_STROKE, width=1)
         _preview_legend(
             canvas,
             [
                 "velostat",
-                f"φ = ring_center_diameter_max + ring_width = {p.ring_center_diameter_max + p.ring_width:.3g} cm",
+                f"φ = outer size = {p.fabric_square_side_cm:.3g} cm",
                 f"R = {r_cm:.3g} cm",
+                (
+                    "slice centerlines on (no strip gap)"
+                    if p.velostat_slice_centerlines
+                    else "slice centerlines off"
+                ),
             ],
         )
         return
@@ -846,23 +885,13 @@ def draw_preview(
     if layer in ("fabric_rings", "all_layers"):
         tab_sym = outer_arc_tab_width_cm(p)
         for ring_i, rc in enumerate(ring_center_radii(p)):
-            g0_out, g180_out = fabric_ring_tab_gaps_at_0_180_cm(p, ring_i)
             r_in = max(0.0, rc - p.ring_width / 2.0)
             r_out = rc + p.ring_width / 2.0
             if r_in > 0:
                 _preview_ring_boundary_stroke(
                     canvas, cx, cy, r_in, scale, gap_0=tab_sym, gap_180=tab_sym, use_tab=p.ring_tab_on_inner
                 )
-            _preview_ring_boundary_stroke(
-                canvas,
-                cx,
-                cy,
-                r_out,
-                scale,
-                gap_0=g0_out,
-                gap_180=g180_out,
-                use_tab=p.ring_tab_on_outer,
-            )
+            _preview_ring_outer_boundary_stroke(canvas, cx, cy, p, ring_i, r_out, scale, use_tab=p.ring_tab_on_outer)
             for lead_pl in ring_outer_hole_lead_points_cm(p, r_out, ring_i):
                 if len(lead_pl) < 2:
                     continue
@@ -950,9 +979,9 @@ class FabricPatternApp(ttk.Frame):
                     ttk.Entry(ent_row, textvariable=v, width=10).grid(row=0, column=0, sticky=tk.EW)
                     ttk.Button(
                         ent_row,
-                        text='24"',
+                        text='22"',
                         width=4,
-                        command=self._set_fabric_square_24in,
+                        command=self._set_fabric_square_22in,
                     ).grid(row=0, column=1, padx=(6, 0))
                 else:
                     ttk.Entry(form, textvariable=v, width=14).grid(row=row, column=1, sticky=tk.EW, pady=3)
@@ -1065,8 +1094,8 @@ class FabricPatternApp(ttk.Frame):
 
         self._do_redraw()
 
-    def _set_fabric_square_24in(self) -> None:
-        self._vars["fabric_square_side_cm"].set(f"{FABRIC_SQUARE_SIDE_24IN_CM:.6g}")
+    def _set_fabric_square_22in(self) -> None:
+        self._vars["fabric_square_side_cm"].set(f"{FABRIC_SQUARE_SIDE_22IN_CM:.6g}")
         self._schedule_redraw()
 
     def _refresh_config_combo(self) -> None:

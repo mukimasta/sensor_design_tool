@@ -11,13 +11,13 @@ from .geometry import (
     iter_electrode_slices,
     fabric_ring_tab_gaps_at_0_180_cm,
     ring_circle_cut_path_d_cm,
-    ring_circle_cut_path_d_two_gaps_cm,
+    ring_outer_circle_cut_path_d_cm,
     ring_outer_hole_lead_path_d,
     board_slot_path_ds_all_rings,
     ring_center_radii,
-    strip_long_edges_path_d,
+    fabric_slice_strip_cut_polylines_cm,
+    velostat_slice_centerline_polylines_cm,
     view_box_half_extent_for_radius,
-    largest_ring_outer_radius_cm,
     fiducial_centers_cm,
     FIDUCIAL_RADIUS_CM,
     content_radius_fiducials_cm,
@@ -77,8 +77,8 @@ def _svg_fabric_slices_inner_geometry_lines(p: Params) -> list[str]:
             lines.append(f'<path d="{d}"/>')
     lines.append("</g>")
     lines.append('<g id="strip_outlines">')
-    for i in range(p.sector_count):
-        d = strip_long_edges_path_d(i, p)
+    for pl in fabric_slice_strip_cut_polylines_cm(p):
+        d = path_d_from_points(pl)
         if d:
             lines.append(f'<path d="{d}"/>')
     lines.append("</g>")
@@ -157,7 +157,7 @@ def build_svg_fabric_rings(p: Params) -> str:
                 parts.append(f'<circle cx="0" cy="0" r="{r:.6g}"/>')
                 return
             if g_out_0 > 1e-12 or g_out_180 > 1e-12:
-                d = ring_circle_cut_path_d_two_gaps_cm(r, g_out_0, g_out_180)
+                d = ring_outer_circle_cut_path_d_cm(p, r, ring_i)
                 if d:
                     parts.append(f'<path d="{d}"/>')
                 return
@@ -200,17 +200,25 @@ def build_svg_fabric_slices(p: Params) -> str:
 
 def build_svg_velostat(p: Params) -> str:
     """
-    Single circle: diameter = ring_center_diameter_max + ring_width (outer boundary of largest ring).
+    Single circle: diameter = fabric_square_side_cm / board_outer_diameter outer size.
+    Optional slice boundary centerlines: no strip-width gap, radial cuts to the velostat edge.
     Red stroke only; viewBox tight to this circle + standard margin.
     """
-    r_ring = largest_ring_outer_radius_cm(p)
-    half = view_box_half_extent_for_radius(r_ring)
-    parts = _svg_root_lines(half, "velostat — φ_center_max + ring_width (cm)")
+    r_velostat = p.fabric_square_side_cm / 2.0
+    half = view_box_half_extent_for_radius(r_velostat)
+    parts = _svg_root_lines(half, "velostat — outer size (cm)")
     parts.append(
         f'<g id="velostat" fill="none" stroke="{CUT_STROKE}" '
         f'stroke-width="{STROKE_WIDTH_CM}" stroke-linecap="round" stroke-linejoin="round">'
     )
-    parts.append(f'<circle cx="0" cy="0" r="{r_ring:.6g}"/>')
+    parts.append(f'<circle cx="0" cy="0" r="{r_velostat:.6g}"/>')
+    if p.velostat_slice_centerlines:
+        parts.append('<g id="velostat_slice_centerlines">')
+        for pl in velostat_slice_centerline_polylines_cm(p):
+            d = path_d_from_points(pl)
+            if d:
+                parts.append(f'<path d="{d}"/>')
+        parts.append("</g>")
     parts.append("</g></svg>")
     return "\n".join(parts)
 

@@ -50,6 +50,19 @@ def ring_annular_gap_radial_cm(p: Params) -> float | None:
     return s - p.ring_width
 
 
+def slice_merge_boundary_radius_cm(p: Params) -> float | None:
+    """Radius at the center of the gap after ring m, or None when slice merging is disabled/invalid."""
+    m = int(p.slice_merge_ring_index)
+    if m < 0 or p.sector_count % 2 != 0:
+        return None
+    radii = ring_center_radii(p)
+    if m >= len(radii) - 1:
+        return None
+    r_m_out = radii[m] + p.ring_width / 2.0
+    r_next_in = radii[m + 1] - p.ring_width / 2.0
+    return (r_m_out + r_next_in) / 2.0
+
+
 def fabric_slices_square_side_cm(p: Params) -> float:
     """Axis-aligned square cut around electrode: side = fabric_square_side_cm."""
     return float(p.fabric_square_side_cm)
@@ -66,6 +79,11 @@ BOARD_SLOT_RADIAL_SCALE = 0.5
 BOARD_SLOT_RRECT_CORNER_FRAC = 0.2
 # Fabric ring tab (no-cut arc) at the same azimuth as the board slot: 0.8 × slot long edge (tangent)
 RING_TAB_HOLE_ALIGN_SCALE = 0.8
+# Simplified inter-ring tail: extend the current ring's outer a_lo side by 2 mm.
+SIMPLIFIED_TAIL_A_LO_EXTRA_TAB_CM = 0.2
+# Extra slice-edge no-cut tabs in the gaps immediately outside these 1-based ring numbers.
+# The merge gap from slice_merge_ring_index is added automatically.
+SLICE_EDGE_TAB_AFTER_RING_NUMBERS = (5,)
 
 
 def board_slot_tangent_radial_rx_cm(p: Params) -> tuple[float, float, float]:
@@ -220,6 +238,46 @@ def iter_electrode_slices(p: Params) -> list[tuple[float, float, float, float]]:
     return [(0.0, r_out, beat_center_degrees(i, p) + span / 2.0, span) for i in range(p.sector_count)]
 
 
+def velostat_slice_centerline_polylines_cm(p: Params) -> list[list[tuple[float, float]]]:
+    """Slice centerline cuts for velostat: no strip-width offset, preserving merge topology."""
+    r_outer = fabric_slices_square_side_cm(p) / 2.0
+    r_merge = slice_merge_boundary_radius_cm(p)
+    n = p.sector_count
+    out: list[list[tuple[float, float]]] = []
+
+    def pt(radius: float, angle_rad: float) -> tuple[float, float]:
+        return (radius * math.cos(angle_rad), radius * math.sin(angle_rad))
+
+    def radial(angle_rad: float, r0: float, r1: float) -> list[tuple[float, float]]:
+        return [pt(r0, angle_rad), pt(r1, angle_rad)]
+
+    if r_merge is None:
+        for i in range(n):
+            a = math.radians(beat_center_degrees(i, p))
+            out.append(radial(a, 0.0, r_outer))
+        return out
+
+    for i in range(n):
+        a = math.radians(beat_center_degrees(i, p))
+        out.append(radial(a, r_merge, r_outer))
+
+    half_step = math.pi / n
+    for sector_i in range(n):
+        a0 = math.radians(beat_center_degrees(sector_i, p))
+        a1 = math.radians(beat_center_degrees((sector_i + 1) % n, p))
+        if sector_i % 2 == 1:
+            out.append(polyline_short_arc_two_points_on_circle(r_merge, pt(r_merge, a0), pt(r_merge, a1), nseg=8))
+        else:
+            amid = a0 + half_step
+            out.append(radial(amid, 0.0, r_merge))
+            out.append(
+                polyline_short_arc_two_points_on_circle(
+                    r_merge, pt(r_merge, amid), pt(r_merge, a1), nseg=4
+                )
+            )
+    return out
+
+
 def _intersect_infinite_rays(
     s0: tuple[float, float],
     u: tuple[float, float],
@@ -317,6 +375,320 @@ def strip_long_edge_cut_segments(
         trimmed = _trim_strip_long_edge_segment_inner(seg[0], seg[1], t)
         if trimmed is not None:
             out.append(trimmed)
+    return out
+
+
+def _segment_outer_part_from_radius(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    radius: float,
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Clip a segment to the part at r >= radius, assuming the segment runs broadly outward."""
+    r0 = math.hypot(start[0], start[1])
+    r1 = math.hypot(end[0], end[1])
+    if r1 <= radius + 1e-9:
+        return None
+    if r0 >= radius - 1e-9:
+        return (start, end)
+
+    dx = end[0] - start[0]
+    dy = end[1] - start[1]
+    a = dx * dx + dy * dy
+    if a < 1e-18:
+        return None
+    b = 2.0 * (start[0] * dx + start[1] * dy)
+    c = start[0] * start[0] + start[1] * start[1] - radius * radius
+    disc = b * b - 4.0 * a * c
+    if disc < -1e-12:
+        return None
+    disc = max(0.0, disc)
+    sd = math.sqrt(disc)
+    roots = [(-b - sd) / (2.0 * a), (-b + sd) / (2.0 * a)]
+    candidates = [t for t in roots if -1e-9 <= t <= 1.0 + 1e-9]
+    if not candidates:
+        return None
+    t = max(0.0, min(1.0, max(candidates)))
+    hit = (start[0] + t * dx, start[1] + t * dy)
+    return (hit, end)
+
+
+def _segment_point_at_radius(
+    seg: tuple[tuple[float, float], tuple[float, float]],
+    radius: float,
+) -> tuple[float, float] | None:
+    outer = _segment_outer_part_from_radius(seg[0], seg[1], radius)
+    if outer is None:
+        return None
+    return outer[0]
+
+
+def _segment_param_at_radius(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    radius: float,
+) -> float | None:
+    """Parameter t for the outward-side circle hit on start + t*(end-start), t in [0, 1]."""
+    dx = end[0] - start[0]
+    dy = end[1] - start[1]
+    a = dx * dx + dy * dy
+    if a < 1e-18:
+        return None
+    b = 2.0 * (start[0] * dx + start[1] * dy)
+    c = start[0] * start[0] + start[1] * start[1] - radius * radius
+    disc = b * b - 4.0 * a * c
+    if disc < -1e-12:
+        return None
+    disc = max(0.0, disc)
+    sd = math.sqrt(disc)
+    roots = [(-b - sd) / (2.0 * a), (-b + sd) / (2.0 * a)]
+    candidates = [t for t in roots if -1e-9 <= t <= 1.0 + 1e-9]
+    if not candidates:
+        return None
+    return max(0.0, min(1.0, max(candidates)))
+
+
+def _point_lerp(
+    a: tuple[float, float], b: tuple[float, float], t: float
+) -> tuple[float, float]:
+    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+
+
+def _slice_edge_tab_outer_radius_ranges_cm(p: Params) -> list[tuple[float, float]]:
+    """Radius ranges to skip on slice edge cuts, measured on the outer side of selected ring gaps."""
+    tab = outer_arc_tab_width_cm(p)
+    if tab <= 1e-12:
+        return []
+    radii = ring_center_radii(p)
+    out: list[tuple[float, float]] = []
+    ring_numbers: list[int] = list(SLICE_EDGE_TAB_AFTER_RING_NUMBERS)
+    if p.slice_merge_ring_index >= 0:
+        ring_numbers.append(int(p.slice_merge_ring_index) + 1)
+    for ring_no in sorted(set(ring_numbers)):
+        m = ring_no - 1
+        if m < 0 or m >= len(radii) - 1:
+            continue
+        r_m_out = radii[m] + p.ring_width / 2.0
+        r_next_in = radii[m + 1] - p.ring_width / 2.0
+        r_boundary = (r_m_out + r_next_in) / 2.0
+        r_tab_start = r_boundary + p.strip_width / 2.0
+        out.append((r_tab_start, r_tab_start + tab))
+    return out
+
+
+def _split_segment_by_radius_ranges(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    radius_ranges: list[tuple[float, float]],
+) -> list[list[tuple[float, float]]]:
+    """Split one straight slice edge segment, omitting no-cut radius ranges."""
+    if not radius_ranges:
+        return [[start, end]]
+    cuts: list[tuple[float, float]] = []
+    for r0, r1 in radius_ranges:
+        t0 = _segment_param_at_radius(start, end, r0)
+        t1 = _segment_param_at_radius(start, end, r1)
+        if t0 is None or t1 is None:
+            continue
+        lo, hi = sorted((t0, t1))
+        if hi <= 1e-9 or lo >= 1.0 - 1e-9:
+            continue
+        cuts.append((max(0.0, lo), min(1.0, hi)))
+    if not cuts:
+        return [[start, end]]
+
+    merged: list[tuple[float, float]] = []
+    for lo, hi in sorted(cuts):
+        if not merged or lo > merged[-1][1] + 1e-9:
+            merged.append((lo, hi))
+        else:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+
+    out: list[list[tuple[float, float]]] = []
+    cur = 0.0
+    for lo, hi in merged:
+        if lo > cur + 1e-9:
+            out.append([_point_lerp(start, end, cur), _point_lerp(start, end, lo)])
+        cur = max(cur, hi)
+    if cur < 1.0 - 1e-9:
+        out.append([_point_lerp(start, end, cur), end])
+    return out
+
+
+def _odd_slice_merge_boundary_slot_cm(
+    p: Params, odd_sector_i: int, radius: float, nseg: int = 8
+) -> list[tuple[float, float]]:
+    """Strip-width slot across an odd slice at the merge boundary."""
+    n = p.sector_count
+    half_w = p.strip_width / 2.0
+    r_inner = max(1e-9, radius - half_w)
+    r_outer = radius + half_w
+    left_edge = strip_long_edge_segments(odd_sector_i, p)[1]
+    right_edge = strip_long_edge_segments((odd_sector_i + 1) % n, p)[0]
+    left_inner = _segment_point_at_radius(left_edge, r_inner)
+    right_inner = _segment_point_at_radius(right_edge, r_inner)
+    left_outer = _segment_point_at_radius(left_edge, r_outer)
+    right_outer = _segment_point_at_radius(right_edge, r_outer)
+    if (
+        left_inner is None
+        or right_inner is None
+        or left_outer is None
+        or right_outer is None
+    ):
+        return []
+    outer_arc = polyline_short_arc_two_points_on_circle(r_outer, left_outer, right_outer, nseg=nseg)
+    inner_arc = polyline_short_arc_two_points_on_circle(r_inner, left_inner, right_inner, nseg=nseg)
+    if len(inner_arc) < 2 or len(outer_arc) < 2:
+        return []
+    return outer_arc + list(reversed(inner_arc)) + [outer_arc[0]]
+
+
+def _strip_edge_segment_at_theta(
+    theta_rad: float, y_local: float, r_len: float
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    start, direction = _strip_edge_start_dir(theta_rad, y_local)
+    return (
+        start,
+        (start[0] + r_len * direction[0], start[1] + r_len * direction[1]),
+    )
+
+
+def _merged_slice_strip_edge_polylines_cm(
+    p: Params,
+    strip_i: int,
+    edge_i: int,
+    boundary_radius: float,
+    line_start_radius: float | None = None,
+) -> list[list[tuple[float, float]]]:
+    """Merged slice strip edge cuts; optional radial tab moves only the straight edge start outward."""
+    if line_start_radius is None:
+        line_start_radius = boundary_radius
+    outer_seg = strip_long_edge_segments(strip_i, p)[edge_i]
+    outer_part = _segment_outer_part_from_radius(outer_seg[0], outer_seg[1], line_start_radius)
+    if outer_part is None:
+        return []
+    if strip_i % 2 == 1 and edge_i == 0:
+        boundary_part = _segment_outer_part_from_radius(
+            outer_seg[0], outer_seg[1], boundary_radius
+        )
+        if boundary_part is None:
+            return [[outer_part[0], outer_part[1]]]
+        start = boundary_part[0]
+        a0 = math.atan2(start[1], start[0])
+        a1 = a0 - math.pi / p.sector_count
+        arc = [
+            (
+                boundary_radius * math.cos(a0 + (a1 - a0) * (j / 8)),
+                boundary_radius * math.sin(a0 + (a1 - a0) * (j / 8)),
+            )
+            for j in range(1, 9)
+        ]
+        if line_start_radius > boundary_radius + 1e-9:
+            return [[outer_part[1], outer_part[0]], [start, *arc]]
+        return [[outer_part[1], start, *arc]]
+    return [[outer_part[0], outer_part[1]]]
+
+
+def _merged_slice_plus_cap_polyline_cm(
+    p: Params, even_strip_i: int, radius: float, nseg: int = 8
+) -> list[tuple[float, float]]:
+    n = p.sector_count
+    left_plus = _segment_point_at_radius(strip_long_edge_segments(even_strip_i - 1, p)[1], radius)
+    right_plus = _segment_point_at_radius(strip_long_edge_segments(even_strip_i % n, p)[0], radius)
+    if left_plus is None or right_plus is None:
+        return []
+    return polyline_short_arc_two_points_on_circle(radius, left_plus, right_plus, nseg=nseg)
+
+
+def _merged_slice_minus_cap_polyline_cm(
+    p: Params, odd_strip_i: int, radius: float, nseg: int = 8
+) -> list[tuple[float, float]]:
+    n = p.sector_count
+    left_minus = _segment_point_at_radius(strip_long_edge_segments(odd_strip_i % n, p)[0], radius)
+    right_minus = _segment_point_at_radius(strip_long_edge_segments((odd_strip_i + 1) % n, p)[1], radius)
+    if left_minus is None or right_minus is None:
+        return []
+    return polyline_short_arc_two_points_on_circle(radius, left_minus, right_minus, nseg=nseg)
+
+
+def _merged_slice_minus_inset_arcs_cm(
+    p: Params, odd_strip_i: int, radius: float, outer_radius: float, nseg: int = 8
+) -> list[list[tuple[float, float]]]:
+    """For an odd slice, draw both minus endpoints inward to the center strip edges."""
+    n = p.sector_count
+    left_minus = _segment_point_at_radius(strip_long_edge_segments(odd_strip_i - 1, p)[1], radius)
+    right_minus = _segment_point_at_radius(strip_long_edge_segments(odd_strip_i % n, p)[0], radius)
+    if left_minus is None or right_minus is None:
+        return []
+    theta = math.radians(beat_center_degrees((odd_strip_i - 1) % n, p) + 180.0 / p.sector_count)
+    left_center_seg = _strip_edge_segment_at_theta(theta, -p.strip_width / 2.0, p.electrode_outer_radius)
+    right_center_seg = _strip_edge_segment_at_theta(theta, p.strip_width / 2.0, p.electrode_outer_radius)
+    left_center_edge = _segment_point_at_radius(left_center_seg, radius)
+    right_center_edge = _segment_point_at_radius(right_center_seg, radius)
+    left_center_outer_edge = _segment_point_at_radius(left_center_seg, outer_radius)
+    if left_center_edge is None or right_center_edge is None:
+        return []
+    left_inner = _trim_strip_long_edge_segment_inner(
+        left_center_seg[0], left_center_edge, strip_inner_tab_width_cm(p)
+    )
+    right_inner = _trim_strip_long_edge_segment_inner(
+        right_center_seg[0], right_center_edge, strip_inner_tab_width_cm(p)
+    )
+    if left_inner is None or right_inner is None or left_center_outer_edge is None:
+        return []
+    right_arc = polyline_short_arc_two_points_on_circle(radius, right_center_edge, right_minus, nseg=nseg)
+    return [
+        list(reversed(right_arc)) + [right_inner[0]],
+        [left_inner[0], left_center_outer_edge],
+    ]
+
+
+def fabric_slice_strip_cut_polylines_cm(p: Params) -> list[list[tuple[float, float]]]:
+    """
+    Strip cut polylines for fabric_slices. With slice merging enabled, strip edges stop at the merge
+    boundary in a +--+ pattern around each even/odd pair.
+    """
+    r_merge = slice_merge_boundary_radius_cm(p)
+    if r_merge is None:
+        tab_ranges = _slice_edge_tab_outer_radius_ranges_cm(p)
+        return [
+            pl
+            for i in range(p.sector_count)
+            for seg in strip_long_edge_cut_segments(i, p)
+            for pl in _split_segment_by_radius_ranges(seg[0], seg[1], tab_ranges)
+        ]
+
+    r_slot_inner = max(1e-9, r_merge - p.strip_width / 2.0)
+    r_slot_outer = r_merge + p.strip_width / 2.0
+    r_slot_outer_tab_end = r_slot_outer + outer_arc_tab_width_cm(p)
+    tab_ranges = _slice_edge_tab_outer_radius_ranges_cm(p)
+    out: list[list[tuple[float, float]]] = []
+    for i in range(p.sector_count):
+        for edge_i in range(2):
+            use_outer = edge_i == 0 or (i % 2 == 1 and edge_i == 1)
+            boundary_radius = r_slot_outer if use_outer else r_slot_inner
+            line_start_radius = r_slot_outer_tab_end if use_outer else boundary_radius
+            for pl in _merged_slice_strip_edge_polylines_cm(
+                p, i, edge_i, boundary_radius, line_start_radius
+            ):
+                split_pls = (
+                    _split_segment_by_radius_ranges(pl[0], pl[1], tab_ranges)
+                    if len(pl) == 2
+                    else [pl]
+                )
+                for split_pl in split_pls:
+                    if len(split_pl) >= 2:
+                        out.append(split_pl)
+        if i % 2 == 0:
+            cap = _merged_slice_plus_cap_polyline_cm(p, i, r_slot_outer)
+            if len(cap) >= 2:
+                out.append(cap)
+        else:
+            cap = _merged_slice_minus_cap_polyline_cm(p, i, r_slot_inner)
+            if len(cap) >= 2:
+                out.append(cap)
+            for arc in _merged_slice_minus_inset_arcs_cm(p, i, r_slot_inner, r_slot_outer):
+                if len(arc) >= 2:
+                    out.append(arc)
     return out
 
 
@@ -588,6 +960,56 @@ def ring_circle_cut_polylines_two_gaps_cm(
     return [arc_lo, arc_hi]
 
 
+def ring_circle_cut_polylines_asymmetric_gaps_cm(
+    radius: float,
+    gap_0_low_cm: float,
+    gap_0_high_cm: float,
+    gap_180_low_cm: float,
+    gap_180_high_cm: float,
+    nseg_per_arc: int = 40,
+) -> list[list[tuple[float, float]]]:
+    """
+    Cut arcs for a circle with independent no-cut lengths on each side of the 0° and 180° gap centers.
+    low/high refer to decreasing/increasing angle from the gap center.
+    """
+    if radius <= 0:
+        return []
+    g0_lo = max(0.0, float(gap_0_low_cm))
+    g0_hi = max(0.0, float(gap_0_high_cm))
+    g1_lo = max(0.0, float(gap_180_low_cm))
+    g1_hi = max(0.0, float(gap_180_high_cm))
+    if g0_lo + g0_hi + g1_lo + g1_hi < 1e-12:
+        return ring_circle_cut_polylines_cm(radius, 0.0, nseg_per_arc)
+
+    max_side = math.pi * radius * (1.0 - 1e-9)
+    g0_lo = min(g0_lo, max_side)
+    g0_hi = min(g0_hi, max_side)
+    g1_lo = min(g1_lo, max_side)
+    g1_hi = min(g1_hi, max_side)
+    max_sum = 2.0 * math.pi * radius * (1.0 - 1e-6)
+    total = g0_lo + g0_hi + g1_lo + g1_hi
+    if total >= max_sum and total > 0.0:
+        s = (max_sum * 0.999) / total
+        g0_lo, g0_hi, g1_lo, g1_hi = g0_lo * s, g0_hi * s, g1_lo * s, g1_hi * s
+
+    a0_lo = -g0_lo / radius
+    a0_hi = g0_hi / radius
+    a1_lo = math.pi - g1_lo / radius
+    a1_hi = math.pi + g1_hi / radius
+    a2 = 2.0 * math.pi + a0_lo
+
+    def sample_arc(a0: float, a1: float) -> list[tuple[float, float]]:
+        n = max(2, nseg_per_arc)
+        out: list[tuple[float, float]] = []
+        for i in range(n + 1):
+            t = i / n
+            ang = a0 + t * (a1 - a0)
+            out.append((radius * math.cos(ang), radius * math.sin(ang)))
+        return out
+
+    return [sample_arc(a0_hi, a1_lo), sample_arc(a1_hi, a2)]
+
+
 def ring_circle_cut_path_d_two_gaps_cm(radius: float, gap_0_cm: float, gap_180_cm: float) -> str:
     """SVG d= for cut with possibly different no-cut arc lengths at 0° and 180°."""
     parts: list[str] = []
@@ -613,6 +1035,97 @@ def fabric_ring_tab_gaps_at_0_180_cm(p: Params, ring_index: int) -> tuple[float,
     if ring_index % 2 == 0:
         return (g_h, g_o)
     return (g_o, g_h)
+
+
+def _circle_gap_endpoints_cm(
+    radius: float, phi: float, gap_arc_len_cm: float
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Return the low-angle and high-angle endpoints of a gap centered at phi."""
+    d_half = max(0.0, float(gap_arc_len_cm)) / (2.0 * radius)
+    a_lo = phi - d_half
+    a_hi = phi + d_half
+    return (
+        (radius * math.cos(a_lo), radius * math.sin(a_lo)),
+        (radius * math.cos(a_hi), radius * math.sin(a_hi)),
+    )
+
+
+def _use_simplified_inter_ring_tail(
+    p: Params, r_out: float, ring_index: int, w_rad: float
+) -> tuple[bool, float]:
+    """Whether ring i's outer lead should bridge directly to ring i+1's inner gap."""
+    if not (p.ring_tab_on_outer and p.ring_tab_on_inner):
+        return (False, 0.0)
+    radii = ring_center_radii(p)
+    if ring_index < 0 or ring_index >= len(radii) - 1:
+        return (False, 0.0)
+    r_b_in = radii[ring_index + 1] - p.ring_width / 2.0
+    if r_b_in <= 0.0:
+        return (False, 0.0)
+    annular_gap = r_b_in - r_out
+    return (2.0 * w_rad > annular_gap, r_b_in)
+
+
+def ring_outer_circle_cut_polylines_cm(
+    p: Params, r_out: float, ring_index: int, nseg_per_arc: int = 40
+) -> list[list[tuple[float, float]]]:
+    """Outer ring cut, including the 2 mm a_lo extension when simplified inter-ring tail is used."""
+    g0, g180 = fabric_ring_tab_gaps_at_0_180_cm(p, ring_index)
+    if p.board_slot_size_cm <= 0.0:
+        return ring_circle_cut_polylines_two_gaps_cm(r_out, g0, g180, nseg_per_arc)
+    _w_tan, w_rad, _rxc = board_slot_tangent_radial_rx_cm(p)
+    use_simplified, _r_b_in = _use_simplified_inter_ring_tail(p, r_out, ring_index, w_rad)
+    if not use_simplified:
+        return ring_circle_cut_polylines_two_gaps_cm(r_out, g0, g180, nseg_per_arc)
+
+    g0_lo = g0 * 0.5
+    g0_hi = g0 * 0.5
+    g180_lo = g180 * 0.5
+    g180_hi = g180 * 0.5
+    if ring_index % 2 == 0:
+        g0_lo += SIMPLIFIED_TAIL_A_LO_EXTRA_TAB_CM
+    else:
+        g180_lo += SIMPLIFIED_TAIL_A_LO_EXTRA_TAB_CM
+    return ring_circle_cut_polylines_asymmetric_gaps_cm(
+        r_out, g0_lo, g0_hi, g180_lo, g180_hi, nseg_per_arc
+    )
+
+
+def ring_outer_circle_cut_path_d_cm(p: Params, r_out: float, ring_index: int) -> str:
+    """SVG d= for an outer ring circle, matching preview cut geometry."""
+    parts: list[str] = []
+    for ch in ring_outer_circle_cut_polylines_cm(p, r_out, ring_index):
+        d = path_d_from_points(ch)
+        if d:
+            parts.append(d)
+    return " ".join(parts)
+
+
+def _simplified_inter_ring_tail_subpaths_cm(
+    p: Params,
+    r_a_out: float,
+    r_b_in: float,
+    ring_index: int,
+    outer_gap_cm: float,
+) -> list[list[tuple[float, float]]]:
+    """
+    Directly bridge ring A's outer gap to ring B's inner gap when the normal tail would overlap.
+    Skip the 90° arc, but keep a continuous closing line at the original tail-end angle.
+    """
+    if r_a_out <= 0.0 or r_b_in <= 0.0:
+        return []
+    phi = 0.0 if (ring_index % 2 == 0) else math.pi
+    d_half = max(0.0, float(outer_gap_cm)) / (2.0 * r_a_out)
+    a0 = phi + d_half
+    a_end = a0 - 0.5 * math.pi
+
+    _a_lo, a_hi = _circle_gap_endpoints_cm(r_a_out, phi, outer_gap_cm)
+    b_lo, _b_hi = _circle_gap_endpoints_cm(r_b_in, phi, outer_arc_tab_width_cm(p))
+    connector = [a_hi, b_lo]
+
+    close_a = (r_a_out * math.cos(a_end), r_a_out * math.sin(a_end))
+    close_b = (r_b_in * math.cos(a_end), r_b_in * math.sin(a_end))
+    return [connector, [close_a, close_b]]
 
 
 def _ring_outer_hole_lead_tail_return_subpaths_cm(
@@ -646,6 +1159,8 @@ def ring_outer_hole_lead_subpaths_cm(
     """
     Open polylines: (1) tab end on r_out → W_rad out → 90° CW on r=r_out+W_rad; (2–3) optional return
     P2→r_out with gap = outer_arc_tab_width_cm on the tail (two segments if tab > 0 and < w_rad).
+    If that lead would overlap the next annular gap, bridge directly from this ring's outer gap to the next
+    ring's inner gap instead.
     """
     if p.board_slot_size_cm <= 0.0 or not p.ring_tab_on_outer:
         return []
@@ -656,6 +1171,9 @@ def ring_outer_hole_lead_subpaths_cm(
     g_h = g0 if (ring_index % 2 == 0) else g180
     if g_h < 1e-12:
         return []
+    use_simplified, r_b_in = _use_simplified_inter_ring_tail(p, r_out, ring_index, w_rad)
+    if use_simplified:
+        return _simplified_inter_ring_tail_subpaths_cm(p, r_out, r_b_in, ring_index, g_h)
     phi = 0.0 if (ring_index % 2 == 0) else math.pi
     d_half = g_h / (2.0 * r_out)
     a0 = phi + d_half
